@@ -64,6 +64,62 @@ class TestVectorsTest {
         assertEquals(125_000_000L, uri.second)
     }
 
+    @Test
+    fun sendParserAcceptsCoreAndWalletQrFormats() {
+        val main = vectors.obj("mainnet").string("address")
+        val slashes = DogecoinAddress.parsePaymentUri("dogecoin://$main", DogecoinNetwork.MAINNET)
+        assertEquals(main, slashes.first)
+        assertEquals(null, slashes.second)
+
+        val core = DogecoinAddress.parsePaymentUri(
+            "  dogecoin:$main?amount=1000.00&label=TipJar&message=Thanks%20from%20Core\n",
+            DogecoinNetwork.MAINNET,
+        )
+        assertEquals(main, core.first)
+        assertEquals(100_000_000_000L, core.second)
+
+        val legacy = DogecoinAddress.parsePaymentUri("doge://$main?amount=1.5&label=Jar", DogecoinNetwork.MAINNET)
+        assertEquals(main, legacy.first)
+        assertEquals(150_000_000L, legacy.second)
+    }
+
+    @Test
+    fun p2shAddressesDecodeAndBuildOutputScripts() {
+        val hash = Hex.decode("b3c525e11ae170eed4d54b62130f920c0cf66585")
+        val main = DogecoinAddress.decode("A8ponoq5Vh7vL8RH5G8dqDyAzXc3iQD2CD", DogecoinNetwork.MAINNET)
+        assertEquals(AddressType.P2SH, main.type)
+        assertTrue(hash.contentEquals(main.hash160))
+        assertEquals("a914b3c525e11ae170eed4d54b62130f920c0cf6658587", Hex.encode(DogecoinAddress.outputScript(main)))
+        assertTrue(DogecoinAddress.isValid("A8ponoq5Vh7vL8RH5G8dqDyAzXc3iQD2CD", DogecoinNetwork.MAINNET))
+        assertTrue(!DogecoinAddress.isValid("A8ponoq5Vh7vL8RH5G8dqDyAzXc3iQD2CD", DogecoinNetwork.TESTNET))
+
+        val test = DogecoinAddress.decode("2N9dm7hhD35kNdYgMLG66D3L4WJSBTJ8NKG", DogecoinNetwork.TESTNET)
+        assertEquals(AddressType.P2SH, test.type)
+        assertTrue(hash.contentEquals(test.hash160))
+        val parsed = DogecoinAddress.parsePaymentUri(
+            "dogecoin://A8ponoq5Vh7vL8RH5G8dqDyAzXc3iQD2CD?amount=2",
+            DogecoinNetwork.MAINNET,
+        )
+        assertEquals("A8ponoq5Vh7vL8RH5G8dqDyAzXc3iQD2CD", parsed.first)
+        assertEquals(200_000_000L, parsed.second)
+    }
+
+    @Test
+    fun spendServicePaysP2shRecipient() {
+        val account = WalletFactory.accountFromMnemonic(vectors.string("mnemonic"), DogecoinNetwork.MAINNET)
+        val recipient = "A8ponoq5Vh7vL8RH5G8dqDyAzXc3iQD2CD"
+        val preview = SpendService.preview(
+            account = account,
+            utxos = listOf(Utxo(txid = "11".repeat(32), vout = 0, valueKoinu = 5_000_000_000L)),
+            recipient = recipient,
+            amountKoinu = 1_000_000_000L,
+            sendMax = false,
+        )
+        val signed = SpendService.sign(account, preview)
+        val decoded = DogecoinAddress.decode(recipient, DogecoinNetwork.MAINNET)
+        assertTrue(signed.rawHex.contains(Hex.encode(DogecoinAddress.outputScript(decoded))))
+    }
+
     private fun assertNetwork(name: String, network: DogecoinNetwork) {
         val node = vectors.obj(name)
         val account = WalletFactory.accountFromMnemonic(vectors.string("mnemonic"), network)

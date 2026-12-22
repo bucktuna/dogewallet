@@ -26,7 +26,7 @@ struct SendView: View {
                     .font(.subheadline)
                     .foregroundStyle(DogeTheme.muted)
                 HStack {
-                    TextField("D… address", text: $recipient)
+                    TextField("D… / 9… / A… address", text: $recipient)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     Button("Paste") {
