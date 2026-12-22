@@ -261,7 +261,7 @@ private fun HomeScreen(
 @Composable
 private fun ReceiveDialog(state: WalletUiState, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    val bitmap = remember(state.address) { QrSupport.bitmap(DogecoinAddress.paymentUri(state.address)) }
+    val bitmap = remember(state.address) { QrSupport.bitmap(state.address) }
     var copied by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,

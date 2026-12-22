@@ -1,5 +1,7 @@
 # Buck's Dogewallet
 
+> **Alpha status:** Dogewallet is early v0.1 alpha software. Back up your 12-word recovery phrase before using it, and test on Testnet or with small amounts first. The default BlockCypher API is a public rate-limited tier; you can set a custom endpoint in Settings.
+
 The simplest Dogecoin wallet: native iOS and Android apps that create or import a 12-word wallet, show a DOGE balance, and send or receive with no extra clutter.
 
 Private keys and recovery phrases stay on the device. The apps never log secrets and never send them to a server.
@@ -23,8 +25,8 @@ Both apps share the same flows and the same money rules:
 
 1. **Onboarding** — create a new 12-word BIP39 wallet and confirm the backup, or import an existing phrase.
 2. **Home** — DOGE balance, Send, Receive, and recent activity with pull-to-refresh.
-3. **Receive** — `dogecoin:<address>` QR code and one-tap copy.
-4. **Send** — paste or scan a recipient, enter an amount or Max, preview the fee, sign locally, broadcast, and show the txid.
+3. **Receive** — QR code of the bare Dogecoin address (`D…` / `n…`) and one-tap copy.
+4. **Send** — paste or scan a recipient as a bare address or a `dogecoin:` BIP21 URI (optional `?amount=`), enter an amount or Max, preview the fee, sign locally, broadcast, and show the txid.
 5. **Settings** — Mainnet/Testnet, recovery phrase reveal, API base URL, and wipe.
 
 Derivation:

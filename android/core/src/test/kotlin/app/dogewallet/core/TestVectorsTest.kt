@@ -52,6 +52,18 @@ class TestVectorsTest {
         assertTrue(!DogecoinAddress.isValid(main.dropLast(1) + "1", DogecoinNetwork.MAINNET))
     }
 
+    @Test
+    fun sendParserAcceptsBareAddressAndBip21Uri() {
+        val main = vectors.obj("mainnet").string("address")
+        val bare = DogecoinAddress.parsePaymentUri(main, DogecoinNetwork.MAINNET)
+        assertEquals(main, bare.first)
+        assertEquals(null, bare.second)
+
+        val uri = DogecoinAddress.parsePaymentUri("dogecoin:$main?amount=1.25", DogecoinNetwork.MAINNET)
+        assertEquals(main, uri.first)
+        assertEquals(125_000_000L, uri.second)
+    }
+
     private fun assertNetwork(name: String, network: DogecoinNetwork) {
         val node = vectors.obj(name)
         val account = WalletFactory.accountFromMnemonic(vectors.string("mnemonic"), network)
