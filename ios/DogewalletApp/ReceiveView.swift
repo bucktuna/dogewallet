@@ -15,7 +15,7 @@ struct ReceiveView: View {
                         .font(.caption.weight(.bold))
                         .foregroundStyle(DogeTheme.testnet)
                 }
-                if let image = QRCodeImage.make(DogecoinAddress.paymentURI(model.address)) {
+                if let image = QRCodeImage.make(model.address) {
                     Image(uiImage: image)
                         .interpolation(.none)
                         .resizable()

@@ -46,6 +46,17 @@ final class TestVectorsTests: XCTestCase {
         XCTAssertFalse(DogecoinAddress.isValid(test, network: .mainnet))
     }
 
+    func testSendParserAcceptsBareAddressAndBip21URI() throws {
+        let main = try XCTUnwrap((vectors["mainnet"] as? [String: Any])?["address"] as? String)
+        let bare = try DogecoinAddress.parsePaymentURI(main, network: .mainnet)
+        XCTAssertEqual(bare.address, main)
+        XCTAssertNil(bare.amountKoinu)
+
+        let uri = try DogecoinAddress.parsePaymentURI("dogecoin:\(main)?amount=1.25", network: .mainnet)
+        XCTAssertEqual(uri.address, main)
+        XCTAssertEqual(uri.amountKoinu, 125_000_000)
+    }
+
     func testCoinSelectionDiscardsDustChange() throws {
         let feeNoChange = Amount.estimateFee(inputCount: 1, outputCount: 1)
         let amount: Int64 = 1_000_000_000
