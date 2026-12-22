@@ -18,7 +18,7 @@ object SpendService {
         sendMax: Boolean,
     ): SendPreview {
         val decoded = DogecoinAddress.decode(recipient, account.network)
-        val recipientScript = DogecoinAddress.p2pkhScript(decoded.hash160)
+        val recipientScript = DogecoinAddress.outputScript(decoded)
         val changeScript = DogecoinAddress.p2pkhScript(Hashes.hash160(account.publicKeyCompressed))
         val plan = CoinSelection.plan(utxos, amountKoinu, sendMax, recipientScript, changeScript)
         return SendPreview(recipient, plan.amountKoinu, plan.feeKoinu, plan.changeKoinu, sendMax, plan)
@@ -26,7 +26,7 @@ object SpendService {
 
     fun sign(account: WalletAccount, preview: SendPreview): SignedTransaction {
         val decoded = DogecoinAddress.decode(preview.recipient, account.network)
-        val recipientScript = DogecoinAddress.p2pkhScript(decoded.hash160)
+        val recipientScript = DogecoinAddress.outputScript(decoded)
         val changeHash = Hashes.hash160(account.publicKeyCompressed)
         val changeScript = DogecoinAddress.p2pkhScript(changeHash)
         val outputs = CoinSelection.outputs(preview.plan, recipientScript, changeScript)
