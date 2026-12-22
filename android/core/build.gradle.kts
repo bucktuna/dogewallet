@@ -16,6 +16,7 @@ kotlin {
 dependencies {
     implementation("org.bouncycastle:bcprov-jdk18on:1.79")
     implementation("com.google.code.gson:gson:2.11.0")
+    implementation("com.google.zxing:core:3.5.3")
     testImplementation(kotlin("test"))
     testImplementation("org.junit.jupiter:junit-jupiter:5.11.3")
 }

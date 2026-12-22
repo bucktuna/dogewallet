@@ -3,12 +3,10 @@ package app.dogewallet
 import android.graphics.Bitmap
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
+import app.dogewallet.core.LumaImage
+import app.dogewallet.core.QrDecoder
+import app.dogewallet.core.YuvLuminance
 import com.google.zxing.BarcodeFormat
-import com.google.zxing.BinaryBitmap
-import com.google.zxing.DecodeHintType
-import com.google.zxing.MultiFormatReader
-import com.google.zxing.PlanarYUVLuminanceSource
-import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeWriter
 
 object QrSupport {
@@ -25,35 +23,31 @@ object QrSupport {
 }
 
 class QrAnalyzer(private val onCode: (String) -> Unit) : ImageAnalysis.Analyzer {
-    private val reader = MultiFormatReader().apply {
-        setHints(mapOf(DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE)))
-    }
-    @Volatile private var done = false
+    @Volatile private var lastText: String? = null
+    @Volatile private var lastAtMs = 0L
 
     override fun analyze(image: ImageProxy) {
-        if (done) {
-            image.close()
-            return
-        }
         try {
-            val buffer = image.planes[0].buffer
-            val bytes = ByteArray(buffer.remaining())
-            buffer.get(bytes)
-            val source = PlanarYUVLuminanceSource(
-                bytes,
-                image.planes[0].rowStride,
-                image.height,
-                0,
-                0,
-                image.width,
-                image.height,
-                false,
+            val plane = image.planes[0]
+            val packed = YuvLuminance.packYPlane(
+                buffer = plane.buffer,
+                width = image.width,
+                height = image.height,
+                rowStride = plane.rowStride,
+                pixelStride = plane.pixelStride,
             )
-            val result = reader.decodeWithState(BinaryBitmap(HybridBinarizer(source)))
-            done = true
-            onCode(result.text)
+            val upright = YuvLuminance.rotate(
+                LumaImage(packed, image.width, image.height),
+                image.imageInfo.rotationDegrees,
+            )
+            val text = QrDecoder.decode(upright.bytes, upright.width, upright.height) ?: return
+            val now = System.currentTimeMillis()
+            if (text == lastText && now - lastAtMs < 1_500L) return
+            lastText = text
+            lastAtMs = now
+            onCode(text)
         } catch (_: Exception) {
-            reader.reset()
+            // Keep scanning; a single bad frame should not stop the camera.
         } finally {
             image.close()
         }

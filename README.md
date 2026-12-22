@@ -26,7 +26,7 @@ Both apps share the same flows and the same money rules:
 1. **Onboarding** — create a new 12-word BIP39 wallet and confirm the backup, or import an existing phrase.
 2. **Home** — DOGE balance, Send, Receive, and recent activity with pull-to-refresh.
 3. **Receive** — QR code of the bare Dogecoin address (`D…` / `n…`) and one-tap copy.
-4. **Send** — paste or scan a recipient as a bare address or a `dogecoin:` BIP21 URI (optional `?amount=`), enter an amount or Max, preview the fee, sign locally, broadcast, and show the txid.
+4. **Send** — paste or scan a recipient as a bare address, a `dogecoin:` BIP21 URI, or a `dogecoin://` URI (optional `?amount=` plus `label` / `message`), enter an amount or Max, preview the fee, sign locally, broadcast, and show the txid. Sends work to P2PKH (`D…` / `n…`) and P2SH (`9…` / `A…` / `2…`) addresses.
 5. **Settings** — Mainnet/Testnet, recovery phrase reveal, API base URL, and wipe.
 
 Derivation:
@@ -34,12 +34,12 @@ Derivation:
 - Mainnet: `m/44'/3'/0'/0/0`
 - Testnet: `m/44'/1'/0'/0/0`
 
-Addresses are legacy P2PKH only. Dogecoin has no SegWit in this wallet.
+This wallet receives to legacy P2PKH addresses and can send to P2PKH or P2SH. Dogecoin has no SegWit in this wallet.
 
-| Network | Address version | WIF version | Address prefix |
-| --- | --- | --- | --- |
-| Mainnet | `0x1e` | `0x9e` | `D…` |
-| Testnet | `0x71` | `0xf1` | `n…` |
+| Network | P2PKH version | P2SH version | WIF version | Receive prefix | P2SH send prefix |
+| --- | --- | --- | --- | --- | --- |
+| Mainnet | `0x1e` | `0x16` | `0x9e` | `D…` | `9…` / `A…` |
+| Testnet | `0x71` | `0xc4` | `0xf1` | `n…` | `2…` |
 
 Amounts are integer koinu everywhere (`1 DOGE = 100,000,000 koinu`). The wallet never uses floating-point arithmetic for balances, fees, or change.
 
@@ -63,7 +63,7 @@ Dogecoin Core recommendations used here:
 - Soft dust / change discard: **0.01 DOGE** (`1,000,000` koinu).
 - Hard dust: **0.001 DOGE** (`100,000` koinu). Sends below the soft dust limit are rejected.
 
-A P2PKH spend is estimated as `10 + 148 × inputs + 34 × outputs` bytes. If leftover change would be below `0.01` DOGE, that leftover is added to the fee instead of creating a dust output.
+A spend is estimated as `10 + 148 × inputs + 34 × outputs` bytes. That estimate matches P2PKH outputs and slightly overestimates P2SH outputs, which is safe for relay. If leftover change would be below `0.01` DOGE, that leftover is added to the fee instead of creating a dust output.
 
 ## API endpoints
 

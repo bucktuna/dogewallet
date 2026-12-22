@@ -46,11 +46,12 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,6 +63,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -69,6 +72,7 @@ import app.dogewallet.core.Amount
 import app.dogewallet.core.DogecoinAddress
 import app.dogewallet.core.DogecoinNetwork
 import app.dogewallet.core.SendPreview
+import java.util.concurrent.Executors
 import kotlinx.coroutines.launch
 
 private val Paper = Color(0xFFF8F4EC)
@@ -293,8 +297,32 @@ private fun SendDialog(state: WalletUiState, viewModel: WalletViewModel, onDismi
     var txid by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var scanning by remember { mutableStateOf(false) }
+    var scanError by remember { mutableStateOf<String?>(null) }
     val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        scanning = granted
+        if (granted) {
+            scanError = null
+            scanning = true
+        } else {
+            error = "Camera permission is needed to scan a QR code."
+        }
+    }
+
+    fun applyPayment(raw: String): Boolean {
+        return try {
+            val parsed = DogecoinAddress.parsePaymentUri(raw, state.network)
+            recipient = parsed.first
+            parsed.second?.let {
+                amount = Amount.formatDoge(it)
+                sendMax = false
+            }
+            preview = null
+            error = null
+            scanError = null
+            true
+        } catch (_: Exception) {
+            error = "That is not a valid Dogecoin address for ${state.network.displayName}."
+            false
+        }
     }
 
     AlertDialog(
@@ -325,17 +353,26 @@ private fun SendDialog(state: WalletUiState, viewModel: WalletViewModel, onDismi
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (state.network.isTestnet) TestnetBadge()
-                OutlinedTextField(recipient, { recipient = it; preview = null }, label = { Text("Recipient") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(
+                    recipient,
+                    { recipient = it; preview = null; error = null },
+                    label = { Text("Recipient") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 Row {
                     TextButton(onClick = {
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         val text = clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-                        recipient = text
-                        preview = null
+                        applyPayment(text)
                     }) { Text("Paste") }
                     TextButton(onClick = {
                         val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-                        if (granted) scanning = true else cameraPermission.launch(Manifest.permission.CAMERA)
+                        if (granted) {
+                            scanError = null
+                            scanning = true
+                        } else {
+                            cameraPermission.launch(Manifest.permission.CAMERA)
+                        }
                     }) { Text("Scan") }
                 }
                 OutlinedTextField(
@@ -353,16 +390,37 @@ private fun SendDialog(state: WalletUiState, viewModel: WalletViewModel, onDismi
                 }
                 txid?.let { Text(it, fontFamily = FontFamily.Monospace, fontSize = 12.sp) }
                 error?.let { Text(it, color = Danger) }
-                if (scanning) {
-                    QrCamera { code ->
-                        recipient = code
-                        scanning = false
-                        preview = null
-                    }
-                }
             }
         },
     )
+
+    if (scanning) {
+        Dialog(
+            onDismissRequest = { scanning = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+        ) {
+            Box(Modifier.fillMaxSize().background(Color.Black)) {
+                QrCamera(
+                    onCode = { code ->
+                        if (applyPayment(code)) {
+                            scanning = false
+                        } else {
+                            scanError = "That QR code is not a valid Dogecoin address for ${state.network.displayName}."
+                        }
+                    },
+                    onError = { message -> scanError = message },
+                )
+                Column(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black.copy(alpha = 0.72f)).padding(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("Scan a Dogecoin address QR", color = Color.White, fontWeight = FontWeight.SemiBold)
+                    scanError?.let { Text(it, color = Color(0xFFFFB4A8)) }
+                    TextButton(onClick = { scanning = false }) { Text("Cancel", color = Color.White) }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -414,25 +472,56 @@ private fun SettingsDialog(
 }
 
 @Composable
-private fun QrCamera(onCode: (String) -> Unit) {
+private fun QrCamera(onCode: (String) -> Unit, onError: (String) -> Unit) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    AndroidView(
-        modifier = Modifier.fillMaxWidth().height(220.dp),
-        factory = { ctx ->
-            PreviewView(ctx).also { previewView ->
-                val providerFuture = ProcessCameraProvider.getInstance(ctx)
-                providerFuture.addListener({
-                    val provider = providerFuture.get()
-                    val preview = Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
-                    val analysis = ImageAnalysis.Builder().build().also {
-                        it.setAnalyzer(ContextCompat.getMainExecutor(ctx), QrAnalyzer(onCode))
+    val previewView = remember {
+        PreviewView(context).apply {
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+            scaleType = PreviewView.ScaleType.FILL_CENTER
+        }
+    }
+    val currentOnCode by rememberUpdatedState(onCode)
+    val currentOnError by rememberUpdatedState(onError)
+    DisposableEffect(lifecycleOwner) {
+        val analysisExecutor = Executors.newSingleThreadExecutor()
+        val mainExecutor = ContextCompat.getMainExecutor(context)
+        val providerFuture = ProcessCameraProvider.getInstance(context)
+        val bindCamera = Runnable {
+            try {
+                val provider = providerFuture.get()
+                val preview = Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
+                val analysis = ImageAnalysis.Builder()
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .build()
+                    .also { useCase ->
+                        useCase.setAnalyzer(analysisExecutor, QrAnalyzer { code ->
+                            mainExecutor.execute { currentOnCode(code) }
+                        })
                     }
-                    provider.unbindAll()
-                    provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
-                }, ContextCompat.getMainExecutor(ctx))
+                provider.unbindAll()
+                provider.bindToLifecycle(
+                    lifecycleOwner,
+                    CameraSelector.DEFAULT_BACK_CAMERA,
+                    preview,
+                    analysis,
+                )
+            } catch (_: Exception) {
+                currentOnError("Could not start the camera.")
             }
-        },
+        }
+        providerFuture.addListener(bindCamera, mainExecutor)
+        onDispose {
+            try {
+                providerFuture.get().unbindAll()
+            } catch (_: Exception) {
+            }
+            analysisExecutor.shutdown()
+        }
+    }
+    AndroidView(
+        modifier = Modifier.fillMaxSize(),
+        factory = { previewView },
     )
 }
 
