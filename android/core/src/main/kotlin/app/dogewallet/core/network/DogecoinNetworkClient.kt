@@ -1,0 +1,69 @@
+package app.dogewallet.core.network
+
+import app.dogewallet.core.Utxo
+
+data class WalletBalance(
+    val confirmedKoinu: Long,
+    val unconfirmedKoinu: Long,
+) {
+    val totalKoinu: Long get() = confirmedKoinu + unconfirmedKoinu
+}
+
+data class HistoryItem(
+    val txid: String,
+    val amountKoinu: Long,
+    val confirmations: Int,
+    val timestampEpochSeconds: Long?,
+    val incoming: Boolean,
+)
+
+interface HttpTransport {
+    fun get(url: String): String
+    fun post(url: String, body: String, contentType: String): String
+}
+
+interface DogecoinNetworkClient {
+    fun getBalance(address: String): WalletBalance
+    fun getUtxos(address: String): List<Utxo>
+    fun getHistory(address: String): List<HistoryItem>
+    fun broadcast(rawTxHex: String): String
+}
+
+class UrlConnectionTransport : HttpTransport {
+    override fun get(url: String): String = request(url, "GET", null, null)
+
+    override fun post(url: String, body: String, contentType: String): String =
+        request(url, "POST", body, contentType)
+
+    private fun request(url: String, method: String, body: String?, contentType: String?): String {
+        val connection = java.net.URI(url).toURL().openConnection() as java.net.HttpURLConnection
+        connection.requestMethod = method
+        connection.connectTimeout = 20_000
+        connection.readTimeout = 20_000
+        connection.setRequestProperty("Accept", "application/json, text/plain, */*")
+        connection.setRequestProperty("User-Agent", "BuckDogewallet/1.0")
+        if (body != null) {
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", contentType ?: "text/plain")
+            connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+        }
+        val code = connection.responseCode
+        val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+        val text = stream?.bufferedReader()?.readText().orEmpty()
+        if (code !in 200..299) {
+            throw IllegalStateException("HTTP $code from wallet API")
+        }
+        return text
+    }
+}
+
+object NetworkClientFactory {
+    fun create(baseUrl: String, transport: HttpTransport = UrlConnectionTransport()): DogecoinNetworkClient {
+        val trimmed = baseUrl.trim().trimEnd('/')
+        return if (trimmed.contains("blockcypher.com", ignoreCase = true) || trimmed.contains("/v1/doge/")) {
+            BlockCypherClient(trimmed, transport)
+        } else {
+            EsploraClient(trimmed, transport)
+        }
+    }
+}
