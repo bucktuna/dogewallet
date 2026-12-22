@@ -57,6 +57,58 @@ final class TestVectorsTests: XCTestCase {
         XCTAssertEqual(uri.amountKoinu, 125_000_000)
     }
 
+    func testSendParserAcceptsCoreAndWalletQRFormats() throws {
+        let main = try XCTUnwrap((vectors["mainnet"] as? [String: Any])?["address"] as? String)
+        let slashes = try DogecoinAddress.parsePaymentURI("dogecoin://\(main)", network: .mainnet)
+        XCTAssertEqual(slashes.address, main)
+        XCTAssertNil(slashes.amountKoinu)
+
+        let core = try DogecoinAddress.parsePaymentURI(
+            "  dogecoin:\(main)?amount=1000.00&label=TipJar&message=Thanks%20from%20Core\n",
+            network: .mainnet
+        )
+        XCTAssertEqual(core.address, main)
+        XCTAssertEqual(core.amountKoinu, 100_000_000_000)
+
+        let legacy = try DogecoinAddress.parsePaymentURI("doge://\(main)?amount=1.5&label=Jar", network: .mainnet)
+        XCTAssertEqual(legacy.address, main)
+        XCTAssertEqual(legacy.amountKoinu, 150_000_000)
+    }
+
+    func testP2SHAddressesDecodeAndBuildOutputScripts() throws {
+        let hash = try Hex.decode("b3c525e11ae170eed4d54b62130f920c0cf66585")
+        let main = try DogecoinAddress.decode("A8ponoq5Vh7vL8RH5G8dqDyAzXc3iQD2CD", expected: .mainnet)
+        XCTAssertEqual(main.type, .p2sh)
+        XCTAssertEqual(main.hash160, hash)
+        XCTAssertEqual(Hex.encode(DogecoinAddress.outputScript(main)), "a914b3c525e11ae170eed4d54b62130f920c0cf6658587")
+        XCTAssertTrue(DogecoinAddress.isValid("A8ponoq5Vh7vL8RH5G8dqDyAzXc3iQD2CD", network: .mainnet))
+        XCTAssertFalse(DogecoinAddress.isValid("A8ponoq5Vh7vL8RH5G8dqDyAzXc3iQD2CD", network: .testnet))
+
+        let test = try DogecoinAddress.decode("2N9dm7hhD35kNdYgMLG66D3L4WJSBTJ8NKG", expected: .testnet)
+        XCTAssertEqual(test.type, .p2sh)
+        XCTAssertEqual(test.hash160, hash)
+        let parsed = try DogecoinAddress.parsePaymentURI("dogecoin://A8ponoq5Vh7vL8RH5G8dqDyAzXc3iQD2CD?amount=2", network: .mainnet)
+        XCTAssertEqual(parsed.address, "A8ponoq5Vh7vL8RH5G8dqDyAzXc3iQD2CD")
+        XCTAssertEqual(parsed.amountKoinu, 200_000_000)
+    }
+
+    func testSpendServicePaysP2SHRecipient() throws {
+        let mnemonic = try XCTUnwrap(vectors["mnemonic"] as? String)
+        let account = try WalletFactory.account(from: mnemonic, network: .mainnet)
+        let recipient = "A8ponoq5Vh7vL8RH5G8dqDyAzXc3iQD2CD"
+        let utxo = UTXO(txid: String(repeating: "11", count: 32), vout: 0, valueKoinu: 5_000_000_000)
+        let preview = try SpendService.preview(
+            account: account,
+            utxos: [utxo],
+            recipient: recipient,
+            amountKoinu: 1_000_000_000,
+            sendMax: false
+        )
+        let signed = try SpendService.sign(account: account, preview: preview)
+        let decoded = try DogecoinAddress.decode(recipient, expected: .mainnet)
+        XCTAssertTrue(signed.rawHex.contains(Hex.encode(DogecoinAddress.outputScript(decoded))))
+    }
+
     func testCoinSelectionDiscardsDustChange() throws {
         let feeNoChange = Amount.estimateFee(inputCount: 1, outputCount: 1)
         let amount: Int64 = 1_000_000_000

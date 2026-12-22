@@ -29,6 +29,13 @@ public enum DogecoinNetwork: String, Codable, CaseIterable, Sendable {
         }
     }
 
+    public var p2shVersion: UInt8 {
+        switch self {
+        case .mainnet: return 0x16
+        case .testnet: return 0xc4
+        }
+    }
+
     public var wifVersion: UInt8 {
         switch self {
         case .mainnet: return 0x9e

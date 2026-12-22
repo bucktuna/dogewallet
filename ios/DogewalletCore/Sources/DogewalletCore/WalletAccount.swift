@@ -56,7 +56,8 @@ public enum SpendService {
         amountKoinu: Int64?,
         sendMax: Bool
     ) throws -> SendPreview {
-        _ = try DogecoinAddress.decode(recipient, expected: account.network)
+        let decoded = try DogecoinAddress.decode(recipient, expected: account.network)
+        _ = DogecoinAddress.outputScript(decoded)
         let plan = try CoinSelection.plan(utxos: utxos, amountKoinu: amountKoinu, sendMax: sendMax)
         return SendPreview(
             recipient: recipient,
@@ -70,7 +71,7 @@ public enum SpendService {
 
     public static func sign(account: WalletAccount, preview: SendPreview) throws -> SignedTransaction {
         let decoded = try DogecoinAddress.decode(preview.recipient, expected: account.network)
-        let recipientScript = DogecoinAddress.p2pkhScript(hash160: decoded.hash160)
+        let recipientScript = DogecoinAddress.outputScript(decoded)
         let changeScript = DogecoinAddress.p2pkhScript(hash160: Hashes.hash160(account.publicKeyCompressed))
         let outputs = CoinSelection.outputs(plan: preview.plan, recipientScript: recipientScript, changeScript: changeScript)
         let inputs = preview.plan.selected.map {

@@ -1,9 +1,15 @@
 import Foundation
 
+public enum AddressType: Equatable {
+    case p2pkh
+    case p2sh
+}
+
 public struct DecodedAddress: Equatable {
     public let network: DogecoinNetwork
     public let hash160: Data
     public let address: String
+    public let type: AddressType
 }
 
 public enum DogecoinAddress {
@@ -26,13 +32,25 @@ public enum DogecoinAddress {
         guard payload.count == 21 else { throw WalletError.invalidAddress }
         let version = payload[0]
         let network: DogecoinNetwork
+        let type: AddressType
         switch version {
-        case DogecoinNetwork.mainnet.p2pkhVersion: network = .mainnet
-        case DogecoinNetwork.testnet.p2pkhVersion: network = .testnet
-        default: throw WalletError.invalidAddress
+        case DogecoinNetwork.mainnet.p2pkhVersion:
+            network = .mainnet
+            type = .p2pkh
+        case DogecoinNetwork.mainnet.p2shVersion:
+            network = .mainnet
+            type = .p2sh
+        case DogecoinNetwork.testnet.p2pkhVersion:
+            network = .testnet
+            type = .p2pkh
+        case DogecoinNetwork.testnet.p2shVersion:
+            network = .testnet
+            type = .p2sh
+        default:
+            throw WalletError.invalidAddress
         }
         if let expected, expected != network { throw WalletError.wrongNetwork }
-        return DecodedAddress(network: network, hash160: payload.subdata(in: 1..<21), address: trimmed)
+        return DecodedAddress(network: network, hash160: payload.subdata(in: 1..<21), address: trimmed, type: type)
     }
 
     public static func isValid(_ address: String, network: DogecoinNetwork) -> Bool {
@@ -40,19 +58,42 @@ public enum DogecoinAddress {
     }
 
     public static func parsePaymentURI(_ raw: String, network: DogecoinNetwork) throws -> (address: String, amountKoinu: Int64?) {
-        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.lowercased().hasPrefix("dogecoin:") {
+        var text = raw
+            .replacingOccurrences(of: "\u{FEFF}", with: "")
+            .replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: "\n", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = text.lowercased()
+        if lower.hasPrefix("dogecoin:") {
             text = String(text.dropFirst("dogecoin:".count))
+        } else if lower.hasPrefix("doge:") {
+            text = String(text.dropFirst("doge:".count))
         }
+        while text.hasPrefix("/") {
+            text = String(text.dropFirst())
+        }
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let parts = text.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
-        let address = String(parts[0]).trimmingCharacters(in: .whitespacesAndNewlines)
+        var address = String(parts[0]).trimmingCharacters(in: .whitespacesAndNewlines)
+        while address.hasSuffix("/") {
+            address = String(address.dropLast())
+        }
         _ = try decode(address, expected: network)
         var amount: Int64?
         if parts.count == 2 {
             for pair in parts[1].split(separator: "&") {
-                let kv = pair.split(separator: "=", maxSplits: 1)
-                if kv.count == 2, kv[0].lowercased() == "amount" {
-                    amount = try Amount.parseDoge(String(kv[1]))
+                if pair.isEmpty { continue }
+                let kv = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                let key = decodeQuery(String(kv[0])).trimmingCharacters(in: .whitespacesAndNewlines)
+                let value = kv.count == 2 ? decodeQuery(String(kv[1])).trimmingCharacters(in: .whitespacesAndNewlines) : ""
+                let required = key.lowercased().hasPrefix("req-")
+                let name = required ? String(key.dropFirst(4)) : key
+                if name.lowercased() == "amount", !value.isEmpty {
+                    amount = try Amount.parseDoge(value)
+                } else if name.lowercased() == "label" || name.lowercased() == "message" {
+                    continue
+                } else if required {
+                    throw WalletError.invalidAddress
                 }
             }
         }
@@ -63,10 +104,28 @@ public enum DogecoinAddress {
         "dogecoin:\(address)"
     }
 
+    public static func outputScript(_ decoded: DecodedAddress) -> Data {
+        switch decoded.type {
+        case .p2pkh: return p2pkhScript(hash160: decoded.hash160)
+        case .p2sh: return p2shScript(hash160: decoded.hash160)
+        }
+    }
+
     public static func p2pkhScript(hash160: Data) -> Data {
         var script = Data([0x76, 0xa9, 0x14])
         script.append(hash160)
         script.append(contentsOf: [0x88, 0xac])
         return script
+    }
+
+    public static func p2shScript(hash160: Data) -> Data {
+        var script = Data([0xa9, 0x14])
+        script.append(hash160)
+        script.append(0x87)
+        return script
+    }
+
+    private static func decodeQuery(_ value: String) -> String {
+        value.removingPercentEncoding ?? value
     }
 }
