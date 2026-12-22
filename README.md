@@ -1,0 +1,158 @@
+# Buck's Dogewallet
+
+The simplest Dogecoin wallet: native iOS and Android apps that create or import a 12-word wallet, show a DOGE balance, and send or receive with no extra clutter.
+
+Private keys and recovery phrases stay on the device. The apps never log secrets and never send them to a server.
+
+## Repository layout
+
+```
+spec/test-vectors.json          Deterministic BIP39 → BIP44 → address → signed tx vectors
+spec/reference/                 Independent generator and cross-check script
+ios/DogewalletCore              Swift package: crypto, fees, transactions, network client
+ios/DogewalletApp               SwiftUI app
+ios/Dogewallet.xcodeproj        Ready-to-open Xcode project
+ios/project.yml                 Optional XcodeGen spec
+android/core                    Kotlin JVM library with the same wallet rules
+android/app                     Jetpack Compose app
+```
+
+## Architecture
+
+Both apps share the same flows and the same money rules:
+
+1. **Onboarding** — create a new 12-word BIP39 wallet and confirm the backup, or import an existing phrase.
+2. **Home** — DOGE balance, Send, Receive, and recent activity with pull-to-refresh.
+3. **Receive** — `dogecoin:<address>` QR code and one-tap copy.
+4. **Send** — paste or scan a recipient, enter an amount or Max, preview the fee, sign locally, broadcast, and show the txid.
+5. **Settings** — Mainnet/Testnet, recovery phrase reveal, API base URL, and wipe.
+
+Derivation:
+
+- Mainnet: `m/44'/3'/0'/0/0`
+- Testnet: `m/44'/1'/0'/0/0`
+
+Addresses are legacy P2PKH only. Dogecoin has no SegWit in this wallet.
+
+| Network | Address version | WIF version | Address prefix |
+| --- | --- | --- | --- |
+| Mainnet | `0x1e` | `0x9e` | `D…` |
+| Testnet | `0x71` | `0xf1` | `n…` |
+
+Amounts are integer koinu everywhere (`1 DOGE = 100,000,000 koinu`). The wallet never uses floating-point arithmetic for balances, fees, or change.
+
+## Security model
+
+- The 12-word mnemonic is the only secret stored on device.
+- **iOS:** Keychain item with `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`.
+- **Android:** AES-256 key in the Android Keystore, mnemonic in EncryptedSharedPreferences.
+- Revealing the recovery phrase requires Face ID, Touch ID, fingerprint, or the device credential.
+- Transactions are built and signed locally with RFC6979 deterministic ECDSA, canonical low-S DER, and `SIGHASH_ALL`.
+- Wipe deletes the on-device secret. Restore is possible only from the written backup.
+- Android backup is disabled (`allowBackup=false`).
+
+This is client-side wallet software. Treat a phone with a funded wallet like cash.
+
+## Money, dust, and fees
+
+Dogecoin Core recommendations used here:
+
+- Recommended fee: **0.01 DOGE/kB**, charged on estimated exact size (`1000` koinu per byte).
+- Soft dust / change discard: **0.01 DOGE** (`1,000,000` koinu).
+- Hard dust: **0.001 DOGE** (`100,000` koinu). Sends below the soft dust limit are rejected.
+
+A P2PKH spend is estimated as `10 + 148 × inputs + 34 × outputs` bytes. If leftover change would be below `0.01` DOGE, that leftover is added to the fee instead of creating a dust output.
+
+## API endpoints
+
+`DogecoinNetworkClient` is swappable. The default base URL can be overridden in Settings.
+
+| Network | Default base URL | Style |
+| --- | --- | --- |
+| Mainnet | `https://api.blockcypher.com/v1/doge/main` | BlockCypher |
+| Testnet | `https://doge-electrs-testnet-demo.qed.me` | Esplora |
+
+If the configured URL contains `blockcypher.com` or `/v1/doge/`, the BlockCypher client is used. Any other URL is treated as an Esplora-compatible API.
+
+BlockCypher:
+
+- `GET /addrs/{address}/balance`
+- `GET /addrs/{address}?unspentOnly=true`
+- `GET /addrs/{address}`
+- `POST /txs/push` with `{"tx":"<hex>"}`
+
+Esplora:
+
+- `GET /address/{address}`
+- `GET /address/{address}/utxo`
+- `GET /address/{address}/txs`
+- `POST /tx` with the raw hex body
+
+The public testnet Esplora host is community-operated and may be unavailable. Point Settings at your own Electrs/Esplora instance if needed.
+
+## Test vectors
+
+`spec/test-vectors.json` uses the public BIP39 phrase:
+
+```
+abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about
+```
+
+It records the seed, mainnet and testnet keys, WIF, P2PKH addresses, and a deterministic signed transaction.
+
+Regenerate and independently cross-check:
+
+```bash
+python3 -m pip install coincurve mnemonic base58 ecdsa
+python3 spec/reference/generate_and_verify.py
+```
+
+The generator uses hashlib/HMAC/PBKDF2 plus libsecp256k1 (`coincurve`). The verifier uses the `mnemonic`, `ecdsa`, and `base58` packages. The mainnet address `DBus3bamQjgJULBJtYXpEzDWQRwF5iwxgC` is the widely published Dogecoin address for this phrase.
+
+## Build and run iOS
+
+Requirements: macOS, Xcode 15+, iOS 16+.
+
+1. Open `ios/Dogewallet.xcodeproj`.
+2. Select the **Dogewallet** scheme and an iPhone simulator or device.
+3. If Xcode asks for a signing team, choose your team under Signing & Capabilities.
+4. Run.
+
+The project links the local `DogewalletCore` package. Camera and Face ID usage strings are already in `Info.plist`.
+
+Optional XcodeGen:
+
+```bash
+cd ios
+xcodegen generate
+open Dogewallet.xcodeproj
+```
+
+Core tests on a Mac or Linux with Swift:
+
+```bash
+cd ios/DogewalletCore
+swift test
+```
+
+## Build and run Android
+
+Requirements: Android Studio Ladybug or newer, JDK 17+, Android SDK 35.
+
+1. Open the `android/` directory in Android Studio.
+2. Let Gradle sync. If needed, copy `android/local.properties.example` to `android/local.properties` and set `sdk.dir`.
+3. Run the **app** configuration on a device or emulator with API 26+.
+
+Command line:
+
+```bash
+cd android
+./gradlew :core:test
+./gradlew :app:assembleDebug
+```
+
+The debug APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`.
+
+## What this wallet does not do
+
+No DeFi, swaps, NFTs, tokens, multiple accounts, or cloud backup. One phrase, one address per network, send and receive.
