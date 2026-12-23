@@ -12,6 +12,8 @@ final class AppModel: ObservableObject {
     @Published var balanceKoinu: Int64 = 0
     @Published var history: [HistoryItem] = []
     @Published var isRefreshing = false
+    @Published var lastSyncedAt: Date?
+    @Published var isRateLimited = false
     @Published var errorMessage: String?
     @Published var pendingMnemonic: String?
     @Published var sendDraftEpoch: UInt64 = 0
@@ -27,7 +29,7 @@ final class AppModel: ObservableObject {
     private let recentlySpent = RecentlySpentOutpoints()
     private let pendingOutgoing = PendingOutgoingSends()
     private var lastRefreshAt: Date?
-    private var foregroundRefreshIntervalNanoseconds = ForegroundRefresh.intervalNanoseconds
+    private let balanceSync = BalanceSyncStatus()
     private let defaults = UserDefaults.standard
 
     init() {
@@ -68,6 +70,7 @@ final class AppModel: ObservableObject {
             try unlock(mnemonic: mnemonic)
             apply(WalletLockMachine.authSucceeded(lockState))
             errorMessage = nil
+            balanceSync.resetBackoff()
             await refresh()
         } catch {
             apply(WalletLockMachine.authFailed(lockState))
@@ -113,6 +116,9 @@ final class AppModel: ObservableObject {
             apiBaseURL = newNetwork.defaultAPIBaseURL
         }
         clearWalletSurface()
+        lastSyncedAt = nil
+        isRateLimited = false
+        balanceSync.onNetworkChange()
         sendDraftEpoch += 1
         if let mnemonic {
             try? unlock(mnemonic: mnemonic)
@@ -125,15 +131,20 @@ final class AppModel: ObservableObject {
         let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
         apiBaseURL = trimmed.isEmpty ? network.defaultAPIBaseURL : try ApiURL.requireHttps(trimmed)
         defaults.set(apiBaseURL, forKey: apiKey(for: network))
+        balanceSync.onNetworkChange()
+        isRateLimited = false
         await refresh()
     }
 
     var currentForegroundRefreshIntervalNanoseconds: UInt64 {
-        foregroundRefreshIntervalNanoseconds
+        balanceSync.intervalNanoseconds
     }
 
     func refresh(silent: Bool = false) async {
         guard lockState.canUseWallet, let account else { return }
+        if !silent {
+            balanceSync.resetBackoff()
+        }
         refreshTask?.cancel()
         lastRefreshAt = Date()
         let generation = refreshGeneration
@@ -156,12 +167,12 @@ final class AppModel: ObservableObject {
                     apiBalanceKoinu: summary.balance.totalKoinu,
                     apiHistory: summary.history
                 )
-                self.foregroundRefreshIntervalNanoseconds = ForegroundRefresh.nextIntervalNanoseconds(
-                    current: self.foregroundRefreshIntervalNanoseconds,
-                    rateLimited: false
-                )
+                let syncedAt = Date()
+                self.balanceSync.onRefreshSuccess(now: syncedAt)
                 self.balanceKoinu = merged.balanceKoinu
                 self.history = merged.history
+                self.lastSyncedAt = syncedAt
+                self.isRateLimited = false
                 self.errorMessage = nil
             } catch is CancellationError {
                 return
@@ -172,12 +183,10 @@ final class AppModel: ObservableObject {
                     resultNetwork: networkAtStart.rawValue,
                     currentNetwork: self.network.rawValue
                 ) else { return }
-                if HTTPRateLimit.isRateLimited(error.localizedDescription) {
-                    self.foregroundRefreshIntervalNanoseconds = ForegroundRefresh.nextIntervalNanoseconds(
-                        current: self.foregroundRefreshIntervalNanoseconds,
-                        rateLimited: true
-                    )
-                }
+                self.balanceSync.onRefreshFailure(
+                    rateLimited: HTTPRateLimit.isRateLimited(error.localizedDescription)
+                )
+                self.isRateLimited = self.balanceSync.isRateLimited
                 if !silent {
                     self.errorMessage = RefreshError.message(error)
                 }
@@ -251,7 +260,11 @@ final class AppModel: ObservableObject {
     }
 
     func refreshOnForegroundResume() async {
-        guard ForegroundRefresh.shouldRefreshOnResume(lastRefreshAt: lastRefreshAt) else { return }
+        balanceSync.resetBackoff()
+        guard ForegroundRefresh.shouldRefreshOnResume(
+            lastRefreshAt: lastRefreshAt,
+            isRateLimited: balanceSync.isRateLimited
+        ) else { return }
         await refresh(silent: true)
     }
 
@@ -346,11 +359,14 @@ final class AppModel: ObservableObject {
         history = []
         errorMessage = nil
         isRefreshing = false
+        lastSyncedAt = nil
+        isRateLimited = false
         sendConfirmation = nil
     }
 
     private func clearUnlockedSession() {
         lastRefreshAt = nil
+        balanceSync.clearSession()
         account?.wipe()
         account = nil
         clearWalletSurface()

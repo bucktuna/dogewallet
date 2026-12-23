@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.dogewallet.core.Amount
+import app.dogewallet.core.BalanceSyncStatus
 import app.dogewallet.core.Bip39
 import app.dogewallet.core.BroadcastTxid
 import app.dogewallet.core.DogecoinAddress
@@ -45,6 +46,8 @@ data class WalletUiState(
     val balanceKoinu: Long = 0,
     val history: List<HistoryItem> = emptyList(),
     val refreshing: Boolean = false,
+    val lastSyncedAtMs: Long? = null,
+    val isRateLimited: Boolean = false,
     val error: String? = null,
     val pendingMnemonic: String? = null,
     val storageCorrupted: Boolean = false,
@@ -71,7 +74,7 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
     private val recentlySpent = RecentlySpentOutpoints()
     private val pendingOutgoing = PendingOutgoingSends()
     private var lastRefreshAtMs: Long? = null
-    private var foregroundRefreshIntervalMs = ForegroundRefresh.INTERVAL_MS
+    private val balanceSync = BalanceSyncStatus()
 
     private val _state = MutableStateFlow(
         WalletUiState(
@@ -140,6 +143,7 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
                 unlock(status.mnemonic)
                 applyLock(WalletLockMachine.authSucceeded(lockState))
                 _state.update { it.copy(storageCorrupted = false) }
+                balanceSync.resetBackoff()
                 refresh()
             }
         }
@@ -207,10 +211,13 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
                 history = emptyList(),
                 refreshing = false,
                 error = null,
+                lastSyncedAtMs = null,
+                isRateLimited = false,
                 sendDraftEpoch = it.sendDraftEpoch + 1,
                 sendConfirmation = null,
             )
         }
+        balanceSync.onNetworkChange()
         if (mnemonic != null) {
             unlock(mnemonic)
             refresh()
@@ -226,15 +233,25 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
         val candidate = url.trim().ifBlank { network.defaultApiBaseUrl }
         ApiUrl.requireHttps(candidate)
         store.setApiBaseUrl(network, candidate)
-        _state.update { it.copy(apiBaseUrl = store.apiBaseUrl(network), error = null) }
+        balanceSync.onNetworkChange()
+        _state.update {
+            it.copy(
+                apiBaseUrl = store.apiBaseUrl(network),
+                error = null,
+                isRateLimited = false,
+            )
+        }
         refresh()
     }
 
-    fun foregroundRefreshIntervalMs(): Long = foregroundRefreshIntervalMs
+    fun foregroundRefreshIntervalMs(): Long = balanceSync.intervalMs
 
     fun refresh(silent: Boolean = false) {
         if (!lockState.canUseWallet) return
         val current = account ?: return
+        if (!silent) {
+            balanceSync.resetBackoff()
+        }
         refreshJob?.cancel()
         lastRefreshAtMs = System.currentTimeMillis()
         val generation = refreshGeneration
@@ -261,15 +278,15 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
                     apiBalanceKoinu = summary.balance.totalKoinu,
                     apiHistory = summary.history,
                 )
-                foregroundRefreshIntervalMs = ForegroundRefresh.nextIntervalMs(
-                    foregroundRefreshIntervalMs,
-                    rateLimited = false,
-                )
+                val syncedAt = System.currentTimeMillis()
+                balanceSync.onRefreshSuccess(syncedAt)
                 _state.update {
                     it.copy(
                         balanceKoinu = merged.balanceKoinu,
                         history = merged.history,
                         refreshing = false,
+                        lastSyncedAtMs = syncedAt,
+                        isRateLimited = false,
                         error = null,
                     )
                 }
@@ -284,15 +301,12 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
                 ) {
                     return@launch
                 }
-                if (isRateLimited(error)) {
-                    foregroundRefreshIntervalMs = ForegroundRefresh.nextIntervalMs(
-                        foregroundRefreshIntervalMs,
-                        rateLimited = true,
-                    )
-                }
+                val rateLimited = isRateLimited(error)
+                balanceSync.onRefreshFailure(rateLimited)
                 _state.update {
                     it.copy(
                         refreshing = false,
+                        isRateLimited = balanceSync.isRateLimited,
                         error = if (silent) it.error else RefreshError.message(error),
                     )
                 }
@@ -364,7 +378,15 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun refreshOnForegroundResume() {
-        if (!ForegroundRefresh.shouldRefreshOnResume(lastRefreshAtMs, System.currentTimeMillis())) return
+        balanceSync.resetBackoff()
+        if (!ForegroundRefresh.shouldRefreshOnResume(
+                lastRefreshAtMs,
+                System.currentTimeMillis(),
+                isRateLimited = balanceSync.isRateLimited,
+            )
+        ) {
+            return
+        }
         refresh(silent = true)
     }
 
@@ -511,6 +533,7 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun clearUnlockedSession() {
         lastRefreshAtMs = null
+        balanceSync.clearSession()
         account?.wipe()
         account = null
         _state.update {
@@ -519,6 +542,8 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
                 balanceKoinu = 0,
                 history = emptyList(),
                 refreshing = false,
+                lastSyncedAtMs = null,
+                isRateLimited = false,
                 sendConfirmation = null,
             )
         }

@@ -49,6 +49,18 @@ struct HomeView: View {
                             .foregroundStyle(DogeTheme.ink)
                             .minimumScaleFactor(0.6)
                             .lineLimit(1)
+                        TimelineView(.periodic(from: .now, by: 30)) { context in
+                            if let label = BalanceFreshness.label(
+                                isRefreshing: model.isRefreshing,
+                                isRateLimited: model.isRateLimited,
+                                lastSyncedAt: model.lastSyncedAt,
+                                now: context.date
+                            ) {
+                                Text(label)
+                                    .font(.caption)
+                                    .foregroundStyle(DogeTheme.muted)
+                            }
+                        }
                     }
                     HStack(spacing: 12) {
                         Button("Send") { showSend = true }
@@ -99,7 +111,13 @@ struct HomeView: View {
             .background(DogeTheme.paper.ignoresSafeArea())
             .navigationTitle("Dogewallet")
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        Task { await model.refresh() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .disabled(model.isRefreshing)
                     Button {
                         showSettings = true
                     } label: {

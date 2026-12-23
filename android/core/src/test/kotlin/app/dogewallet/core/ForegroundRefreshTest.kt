@@ -23,6 +23,86 @@ class ForegroundRefreshTest {
     }
 
     @Test
+    fun resumeRefreshRunsAfterFiveSecondsEvenWhenRateLimited() {
+        assertFalse(ForegroundRefresh.shouldRefreshOnResume(8_000L, 12_999L, isRateLimited = true))
+        assertTrue(ForegroundRefresh.shouldRefreshOnResume(8_000L, 13_000L, isRateLimited = true))
+    }
+
+    @Test
+    fun backoffResetsOnUnlockResumeAndManualRefresh() {
+        val status = BalanceSyncStatus()
+        status.onRefreshFailure(rateLimited = true)
+        assertEquals(100_000L, status.intervalMs)
+        status.resetBackoff()
+        assertEquals(50_000L, status.intervalMs)
+
+        status.onRefreshFailure(rateLimited = true)
+        status.onRefreshFailure(rateLimited = true)
+        assertEquals(200_000L, status.intervalMs)
+        status.resetBackoff()
+        assertEquals(ForegroundRefresh.INTERVAL_MS, status.intervalMs)
+    }
+
+    @Test
+    fun rateLimitedAndLastSyncedAtFollowRefreshOutcomes() {
+        val status = BalanceSyncStatus()
+        assertEquals(null, status.lastSyncedAtMs)
+        assertFalse(status.isRateLimited)
+
+        status.onRefreshFailure(rateLimited = true)
+        assertTrue(status.isRateLimited)
+        assertEquals(null, status.lastSyncedAtMs)
+
+        status.onRefreshFailure(rateLimited = false)
+        assertTrue(status.isRateLimited)
+
+        status.onRefreshSuccess(1_700_000_000_000L)
+        assertEquals(1_700_000_000_000L, status.lastSyncedAtMs)
+        assertFalse(status.isRateLimited)
+        assertEquals(50_000L, status.intervalMs)
+
+        status.onRefreshFailure(rateLimited = true)
+        status.onNetworkChange()
+        assertFalse(status.isRateLimited)
+        assertEquals(50_000L, status.intervalMs)
+    }
+}
+
+class BalanceFreshnessTest {
+    @Test
+    fun freshnessLabelPrefersRefreshingThenRateLimitThenRelativeTime() {
+        assertEquals(
+            "Refreshing...",
+            BalanceFreshness.label(true, true, 1_000L, 2_000L),
+        )
+        assertEquals(
+            "Waiting on API, retrying...",
+            BalanceFreshness.label(false, true, 1_000L, 2_000L),
+        )
+        assertEquals(null, BalanceFreshness.label(false, false, null, 2_000L))
+        assertEquals(
+            "Updated just now",
+            BalanceFreshness.label(false, false, 10_000L, 69_999L),
+        )
+        assertEquals(
+            "Updated 1m ago",
+            BalanceFreshness.label(false, false, 10_000L, 70_000L),
+        )
+        assertEquals(
+            "Updated 2m ago",
+            BalanceFreshness.label(false, false, 10_000L, 130_000L),
+        )
+        assertEquals(
+            "Updated 59m ago",
+            BalanceFreshness.label(false, false, 0L, 59 * 60_000L),
+        )
+        assertEquals(
+            "Updated >1h ago",
+            BalanceFreshness.label(false, false, 0L, 60 * 60_000L),
+        )
+    }
+
+    @Test
     fun http429BackoffDoublesUntilFiveMinutesThenResetsOnSuccess() {
         var interval = ForegroundRefresh.INTERVAL_MS
         interval = ForegroundRefresh.nextIntervalMs(interval, rateLimited = true)

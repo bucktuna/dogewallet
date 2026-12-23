@@ -27,6 +27,95 @@ final class ForegroundRefreshTests: XCTestCase {
         )
     }
 
+    func testResumeRefreshRunsAfterFiveSecondsEvenWhenRateLimited() {
+        XCTAssertFalse(
+            ForegroundRefresh.shouldRefreshOnResume(
+                lastRefreshAt: Date(timeIntervalSince1970: 8),
+                now: Date(timeIntervalSince1970: 12.999),
+                isRateLimited: true
+            )
+        )
+        XCTAssertTrue(
+            ForegroundRefresh.shouldRefreshOnResume(
+                lastRefreshAt: Date(timeIntervalSince1970: 8),
+                now: Date(timeIntervalSince1970: 13),
+                isRateLimited: true
+            )
+        )
+    }
+
+    func testBackoffResetsOnUnlockResumeAndManualRefresh() {
+        let status = BalanceSyncStatus()
+        status.onRefreshFailure(rateLimited: true)
+        XCTAssertEqual(status.intervalNanoseconds, 100_000_000_000)
+        status.resetBackoff()
+        XCTAssertEqual(status.intervalNanoseconds, 50_000_000_000)
+
+        status.onRefreshFailure(rateLimited: true)
+        status.onRefreshFailure(rateLimited: true)
+        XCTAssertEqual(status.intervalNanoseconds, 200_000_000_000)
+        status.resetBackoff()
+        XCTAssertEqual(status.intervalNanoseconds, ForegroundRefresh.intervalNanoseconds)
+    }
+
+    func testRateLimitedAndLastSyncedAtFollowRefreshOutcomes() {
+        let status = BalanceSyncStatus()
+        XCTAssertNil(status.lastSyncedAt)
+        XCTAssertFalse(status.isRateLimited)
+
+        status.onRefreshFailure(rateLimited: true)
+        XCTAssertTrue(status.isRateLimited)
+        XCTAssertNil(status.lastSyncedAt)
+
+        status.onRefreshFailure(rateLimited: false)
+        XCTAssertTrue(status.isRateLimited)
+
+        let synced = Date(timeIntervalSince1970: 1_700_000_000)
+        status.onRefreshSuccess(now: synced)
+        XCTAssertEqual(status.lastSyncedAt, synced)
+        XCTAssertFalse(status.isRateLimited)
+        XCTAssertEqual(status.intervalNanoseconds, 50_000_000_000)
+
+        status.onRefreshFailure(rateLimited: true)
+        status.onNetworkChange()
+        XCTAssertFalse(status.isRateLimited)
+        XCTAssertEqual(status.intervalNanoseconds, 50_000_000_000)
+    }
+}
+
+final class BalanceFreshnessTests: XCTestCase {
+    func testFreshnessLabelPrefersRefreshingThenRateLimitThenRelativeTime() {
+        XCTAssertEqual(
+            BalanceFreshness.label(isRefreshing: true, isRateLimited: true, lastSyncedAt: Date(timeIntervalSince1970: 1), now: Date(timeIntervalSince1970: 2)),
+            "Refreshing..."
+        )
+        XCTAssertEqual(
+            BalanceFreshness.label(isRefreshing: false, isRateLimited: true, lastSyncedAt: Date(timeIntervalSince1970: 1), now: Date(timeIntervalSince1970: 2)),
+            "Waiting on API, retrying..."
+        )
+        XCTAssertNil(BalanceFreshness.label(isRefreshing: false, isRateLimited: false, lastSyncedAt: nil, now: Date(timeIntervalSince1970: 2)))
+        XCTAssertEqual(
+            BalanceFreshness.label(isRefreshing: false, isRateLimited: false, lastSyncedAt: Date(timeIntervalSince1970: 10), now: Date(timeIntervalSince1970: 69.999)),
+            "Updated just now"
+        )
+        XCTAssertEqual(
+            BalanceFreshness.label(isRefreshing: false, isRateLimited: false, lastSyncedAt: Date(timeIntervalSince1970: 10), now: Date(timeIntervalSince1970: 70)),
+            "Updated 1m ago"
+        )
+        XCTAssertEqual(
+            BalanceFreshness.label(isRefreshing: false, isRateLimited: false, lastSyncedAt: Date(timeIntervalSince1970: 10), now: Date(timeIntervalSince1970: 130)),
+            "Updated 2m ago"
+        )
+        XCTAssertEqual(
+            BalanceFreshness.label(isRefreshing: false, isRateLimited: false, lastSyncedAt: Date(timeIntervalSince1970: 0), now: Date(timeIntervalSince1970: 59 * 60)),
+            "Updated 59m ago"
+        )
+        XCTAssertEqual(
+            BalanceFreshness.label(isRefreshing: false, isRateLimited: false, lastSyncedAt: Date(timeIntervalSince1970: 0), now: Date(timeIntervalSince1970: 60 * 60)),
+            "Updated >1h ago"
+        )
+    }
+
     func testHTTP429BackoffDoublesUntilFiveMinutesThenResetsOnSuccess() {
         var interval = ForegroundRefresh.intervalNanoseconds
         interval = ForegroundRefresh.nextIntervalNanoseconds(current: interval, rateLimited: true)

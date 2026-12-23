@@ -37,9 +37,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -60,6 +67,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -68,6 +76,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
@@ -95,6 +104,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.dogewallet.core.Amount
 import app.dogewallet.core.BackupQuiz
+import app.dogewallet.core.BalanceFreshness
 import app.dogewallet.core.DogecoinAddress
 import app.dogewallet.core.DogecoinNetwork
 import app.dogewallet.core.RevealSession
@@ -410,6 +420,26 @@ private fun HomeScreen(
             TopAppBar(
                 title = { Text("Dogewallet") },
                 actions = {
+                    val refreshSpin = rememberInfiniteTransition(label = "refresh")
+                    val refreshRotation by refreshSpin.animateFloat(
+                        initialValue = 0f,
+                        targetValue = 360f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(durationMillis = 900, easing = LinearEasing),
+                            repeatMode = RepeatMode.Restart,
+                        ),
+                        label = "refreshRotation",
+                    )
+                    IconButton(
+                        onClick = { viewModel.refresh() },
+                        enabled = !state.refreshing,
+                    ) {
+                        Icon(
+                            Icons.Rounded.Refresh,
+                            contentDescription = "Refresh",
+                            modifier = Modifier.rotate(if (state.refreshing) refreshRotation else 0f),
+                        )
+                    }
                     IconButton(onClick = { showSettings = true }) {
                         Icon(Icons.Outlined.Settings, contentDescription = "Settings")
                     }
@@ -452,6 +482,7 @@ private fun HomeScreen(
                     fontWeight = FontWeight.SemiBold,
                     color = Ink,
                 )
+                BalanceFreshnessCaption(state)
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(
                         onClick = { showSend = true },
@@ -493,6 +524,25 @@ private fun HomeScreen(
 
     if (showReceive) ReceiveDialog(state) { showReceive = false }
     if (showSettings) SettingsDialog(state, viewModel, authenticate) { showSettings = false }
+}
+
+@Composable
+private fun BalanceFreshnessCaption(state: WalletUiState) {
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(state.lastSyncedAtMs, state.refreshing, state.isRateLimited) {
+        nowMs = System.currentTimeMillis()
+        while (true) {
+            delay(30_000)
+            nowMs = System.currentTimeMillis()
+        }
+    }
+    val label = BalanceFreshness.label(
+        isRefreshing = state.refreshing,
+        isRateLimited = state.isRateLimited,
+        lastSyncedAtMs = state.lastSyncedAtMs,
+        nowMs = nowMs,
+    ) ?: return
+    Text(label, color = Muted, fontSize = 12.sp)
 }
 
 @Composable
