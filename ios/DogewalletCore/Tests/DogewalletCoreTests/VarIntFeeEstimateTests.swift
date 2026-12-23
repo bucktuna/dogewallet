@@ -27,9 +27,21 @@ final class VarIntFeeEstimateTests: XCTestCase {
     private func assertEstimate(inputCount: Int, outputCount: Int, expectedSize: Int) throws {
         XCTAssertEqual(CoinSelection.estimateSize(inputCount: inputCount, outputCount: outputCount), expectedSize)
         XCTAssertEqual(Amount.estimateSize(inputCount: inputCount, outputCount: outputCount), expectedSize)
+        let rated = Int64(expectedSize) * Amount.feeKoinuPerByte
         XCTAssertEqual(
             try Amount.estimateFee(inputCount: inputCount, outputCount: outputCount),
-            Int64(expectedSize) * Amount.feeKoinuPerByte
+            max(Amount.minTxFeeKoinu, rated)
         )
+    }
+
+    func testFeeRateAndMinimumFloor() throws {
+        XCTAssertEqual(Amount.feeKoinuPerByte, 10_000)
+        XCTAssertEqual(Amount.minTxFeeKoinu, 1_000_000)
+        XCTAssertEqual(try Amount.feeForSize(1), 1_000_000)
+        XCTAssertEqual(try Amount.feeForSize(99), 1_000_000)
+        XCTAssertEqual(try Amount.feeForSize(100), 1_000_000)
+        XCTAssertEqual(try Amount.feeForSize(101), 1_010_000)
+        XCTAssertEqual(try Amount.estimateFee(inputCount: 1, outputCount: 1), 1_920_000)
+        XCTAssertEqual(try Amount.estimateFee(inputCount: 1, outputCount: 1), try Amount.feeForSize(192))
     }
 }

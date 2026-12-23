@@ -48,10 +48,11 @@ class CoinSelectionTest {
 
     @Test
     fun sendMaxSkipsDustUtxosAndKeepsEconomicalOnes() {
-        assertEquals(148_000L, CoinSelection.MARGINAL_P2PKH_INPUT_COST_KOINU)
+        val cost = CoinSelection.MARGINAL_P2PKH_INPUT_COST_KOINU
+        assertEquals(1_480_000L, cost)
         val economical = Utxo("aa".repeat(32), 0, 3_000_000_000L)
-        val justEconomical = Utxo("bb".repeat(32), 1, 148_001L)
-        val atThreshold = Utxo("cc".repeat(32), 0, 148_000L)
+        val justEconomical = Utxo("bb".repeat(32), 1, cost + 1)
+        val atThreshold = Utxo("cc".repeat(32), 0, cost)
         val dust = Utxo("dd".repeat(32), 0, 100_000L)
         val plan = CoinSelection.plan(
             listOf(economical, justEconomical, atThreshold, dust),
@@ -61,9 +62,9 @@ class CoinSelectionTest {
             script,
         )
         assertEquals(setOf(economical.txid, justEconomical.txid), plan.selected.map { it.txid }.toSet())
-        assertEquals(true, plan.selected.none { it.valueKoinu <= 148_000L })
+        assertEquals(true, plan.selected.none { it.valueKoinu <= cost })
         val sweptFee = Amount.estimateFee(4, 1)
-        val sweptPayout = 3_000_000_000L + 148_001L + 148_000L + 100_000L - sweptFee
+        val sweptPayout = 3_000_000_000L + (cost + 1) + cost + 100_000L - sweptFee
         assertEquals(true, plan.amountKoinu > sweptPayout)
     }
 
@@ -73,7 +74,7 @@ class CoinSelectionTest {
             CoinSelection.plan(
                 listOf(
                     Utxo("11".repeat(32), 0, 100_000L),
-                    Utxo("22".repeat(32), 1, 148_000L),
+                    Utxo("22".repeat(32), 1, CoinSelection.MARGINAL_P2PKH_INPUT_COST_KOINU),
                 ),
                 null,
                 true,

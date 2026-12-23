@@ -82,7 +82,7 @@ This is client-side wallet software. Treat a phone with a funded wallet like cas
 
 Dogecoin Core recommendations used here:
 
-- Recommended fee: **0.01 DOGE/kB**, charged on estimated exact size (`1000` koinu per byte).
+- Recommended fee: **0.1 DOGE/kB**, charged on estimated exact size (`10000` koinu per byte), with a **0.01 DOGE** minimum transaction fee.
 - Soft dust / change discard: **0.01 DOGE** (`1,000,000` koinu).
 - Hard dust: **0.001 DOGE** (`100,000` koinu). Sends below the soft dust limit are rejected.
 

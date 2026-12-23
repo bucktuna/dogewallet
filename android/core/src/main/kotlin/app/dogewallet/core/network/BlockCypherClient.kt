@@ -142,12 +142,21 @@ class BlockCypherClient(
     }
 
     override fun broadcast(rawTxHex: String): String {
-        val body = JsonObject().apply { addProperty("tx", rawTxHex) }.toString()
-        val json = JsonParser.parseString(transport.post("$baseUrl/txs/push", body, "application/json")).asJsonObject
-        val tx = json.getAsJsonObject("tx")
-        return tx?.optString("hash")
-            ?: json.optString("hash")
-            ?: error("broadcast response missing txid")
+        val localTxid = app.dogewallet.core.BroadcastTxid.fromRawHex(rawTxHex)
+        return try {
+            val body = JsonObject().apply { addProperty("tx", rawTxHex) }.toString()
+            val json = JsonParser.parseString(transport.post("$baseUrl/txs/push", body, "application/json")).asJsonObject
+            val tx = json.getAsJsonObject("tx")
+            tx?.optString("hash")
+                ?: json.optString("hash")
+                ?: error("broadcast response missing txid")
+        } catch (error: Exception) {
+            if (app.dogewallet.core.BroadcastTxid.isAlreadyAccepted(error.message.orEmpty(), localTxid)) {
+                localTxid
+            } else {
+                throw error
+            }
+        }
     }
 }
 

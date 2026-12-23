@@ -1,20 +1,8 @@
-package app.dogewallet
-
-import android.Manifest
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
-import android.content.pm.PackageManager
-import android.view.WindowManager
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.camera.core.CameraSelector
-import androidx.camera.core.ImageAnalysis
-import androidx.camera.core.Preview
-import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.camera.view.PreviewView
-import androidx.compose.foundation.Image
+[... earlier output omitted: 16 lines, 615 characters dropped from the start ...]
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,7 +12,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -61,9 +51,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.VisualTransformation
@@ -140,7 +134,7 @@ private fun LockScreen(
     }
     LaunchedEffect(Unit) { promptUnlock() }
     Column(
-        Modifier.fillMaxSize().padding(28.dp),
+        Modifier.fillMaxSize().safeDrawingPadding().padding(28.dp),
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
         Spacer(Modifier.height(24.dp))
@@ -182,21 +176,29 @@ private fun OnboardingScreen(state: WalletUiState, viewModel: WalletViewModel) {
     var quizAnswers by remember { mutableStateOf(listOf("", "", "")) }
     var quizError by remember { mutableStateOf<String?>(null) }
     val pending = state.pendingMnemonic
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
 
     Column(
-        Modifier.fillMaxSize().padding(28.dp),
+        Modifier
+            .fillMaxSize()
+            .safeDrawingPadding()
+            .imePadding()
+            .dismissKeyboardOnTap()
+            .padding(28.dp),
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
         Spacer(Modifier.height(24.dp))
         when {
             pending != null && verifyingBackup -> {
                 Column(
-                    Modifier.verticalScroll(rememberScrollState()),
+                    Modifier.weight(1f).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     Text("Verify backup", fontSize = 26.sp, fontWeight = FontWeight.SemiBold, color = Ink)
                     Text("Enter the requested words from your recovery phrase.", color = Muted)
                     quizPositions.forEachIndexed { index, position ->
+                        val lastQuizField = index == quizPositions.lastIndex
                         OutlinedTextField(
                             value = quizAnswers.getOrElse(index) { "" },
                             onValueChange = { value ->
@@ -212,6 +214,14 @@ private fun OnboardingScreen(state: WalletUiState, viewModel: WalletViewModel) {
                                 capitalization = KeyboardCapitalization.None,
                                 autoCorrectEnabled = false,
                                 keyboardType = KeyboardType.Password,
+                                imeAction = if (lastQuizField) ImeAction.Done else ImeAction.Next,
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onNext = { focusManager.moveFocus(FocusDirection.Down) },
+                                onDone = {
+                                    focusManager.clearFocus()
+                                    keyboard?.hide()
+                                },
                             ),
                             visualTransformation = VisualTransformation.None,
                         )
@@ -240,7 +250,7 @@ private fun OnboardingScreen(state: WalletUiState, viewModel: WalletViewModel) {
             }
             pending != null -> {
                 Column(
-                    Modifier.verticalScroll(rememberScrollState()),
+                    Modifier.weight(1f).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     Text("Write these 12 words down", fontSize = 26.sp, fontWeight = FontWeight.SemiBold, color = Ink)
@@ -270,7 +280,10 @@ private fun OnboardingScreen(state: WalletUiState, viewModel: WalletViewModel) {
                 }
             }
             importing -> {
-                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                Column(
+                    Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
                     Text("Import wallet", fontSize = 26.sp, fontWeight = FontWeight.SemiBold, color = Ink)
                     OutlinedTextField(
                         value = phrase,
@@ -281,6 +294,13 @@ private fun OnboardingScreen(state: WalletUiState, viewModel: WalletViewModel) {
                             capitalization = KeyboardCapitalization.None,
                             autoCorrectEnabled = false,
                             keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                focusManager.clearFocus()
+                                keyboard?.hide()
+                            },
                         ),
                         visualTransformation = VisualTransformation.None,
                     )
@@ -384,6 +404,12 @@ private fun HomeScreen(
                     }
                 }
                 state.error?.let { Text(it, color = Danger) }
+                Text(
+                    "Dogewallet v${BuildConfig.VERSION_NAME}",
+                    color = Muted,
+                    fontSize = 12.sp,
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                )
             }
         }
     }
@@ -406,7 +432,7 @@ private fun ReceiveDialog(state: WalletUiState, onDismiss: () -> Unit) {
         text = {
             EnforceSecureDialogWindow()
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
+                modifier = Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -447,6 +473,79 @@ private fun SendDialog(
     var scanError by remember { mutableStateOf<String?>(null) }
     var sendBusy by remember { mutableStateOf(false) }
     val sendInFlight = sendBusy || state.isPreparingSend || state.isSending
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val sendScrollState = rememberScrollState()
+    fun dismissKeyboard() {
+        focusManager.clearFocus(force = true)
+        keyboard?.hide()
+    }
+    fun startReviewOrConfirm() {
+        dismissKeyboard()
+        if (txid != null) {
+            onDismiss()
+            return
+        }
+        if (sendBusy || state.isPreparingSend || state.isSending) return
+        sendBusy = true
+        scope.launch {
+            try {
+                if (state.isSending) {
+                    sendBusy = false
+                    return@launch
+                }
+                val current = preview
+                if (current == null) {
+                    preview = viewModel.previewSend(recipient, amount, sendMax)
+                    error = null
+                    sendBusy = false
+                } else {
+                    authenticate(
+                        "Confirm send",
+                        "Confirm it is you before Dogewallet signs this transaction.",
+                        onSuccess@{
+                            if (state.isSending) {
+                                sendBusy = false
+                                return@onSuccess
+                            }
+                            scope.launch {
+                                try {
+                                    txid = viewModel.confirmSend(current).txid
+                                    recipient = ""
+                                    amount = ""
+                                    sendMax = false
+                                    preview = null
+                                    error = null
+                                } catch (e: Exception) {
+                                    error = e.message ?: "Could not send."
+                                } finally {
+                                    sendBusy = false
+                                }
+                            }
+                        },
+                        { message ->
+                            error = message
+                            sendBusy = false
+                        },
+                    )
+                }
+            } catch (e: Exception) {
+                error = e.message ?: "Could not send."
+                sendBusy = false
+            }
+        }
+    }
+    LaunchedEffect(preview) {
+        if (preview != null) {
+            dismissKeyboard()
+            sendScrollState.animateScrollTo(sendScrollState.maxValue)
+        }
+    }
+    LaunchedEffect(error, txid) {
+        if (error != null || txid != null) {
+            sendScrollState.animateScrollTo(0)
+        }
+    }
     LaunchedEffect(state.sendDraftEpoch, state.network) {
         recipient = ""
         amount = ""
@@ -488,65 +587,53 @@ private fun SendDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        confirmButton = {
-            TextButton(
-                enabled = txid != null || !sendInFlight,
-                onClick = {
-                    if (txid != null) {
-                        onDismiss()
-                        return@TextButton
-                    }
-                    if (sendBusy || state.isPreparingSend || state.isSending) return@TextButton
-                    sendBusy = true
-                    scope.launch {
-                        try {
-                            val current = preview
-                            if (current == null) {
-                                preview = viewModel.previewSend(recipient, amount, sendMax)
-                                error = null
-                                sendBusy = false
-                            } else {
-                                authenticate(
-                                    "Confirm send",
-                                    "Confirm it is you before Dogewallet signs this transaction.",
-                                    {
-                                        scope.launch {
-                                            try {
-                                                txid = viewModel.confirmSend(current).txid
-                                                error = null
-                                            } catch (e: Exception) {
-                                                error = e.message ?: "Could not send."
-                                            } finally {
-                                                sendBusy = false
-                                            }
-                                        }
-                                    },
-                                    { message ->
-                                        error = message
-                                        sendBusy = false
-                                    },
-                                )
-                            }
-                        } catch (e: Exception) {
-                            error = e.message ?: "Could not send."
-                            sendBusy = false
-                        }
-                    }
-                },
-            ) { Text(if (txid != null) "Done" else if (preview == null) "Review" else "Confirm send") }
+        modifier = Modifier.imePadding(),
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !sendInFlight) { Text("Close") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } },
         title = { Text("Send") },
         properties = SecureDialogProperties,
         text = {
             EnforceSecureDialogWindow()
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .safeDrawingPadding()
+                    .verticalScroll(sendScrollState)
+                    .dismissKeyboardOnTap()
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                txid?.let { sentTxid ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Gold.copy(alpha = 0.18f), RoundedCornerShape(12.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text("Sent!", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+                        Text(sentTxid, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Ink)
+                    }
+                }
+                error?.let {
+                    Text(it, color = Danger, fontWeight = FontWeight.SemiBold)
+                }
                 if (state.network.isTestnet) TestnetBadge()
                 OutlinedTextField(
                     recipient,
                     { recipient = it; preview = null; error = null },
                     label = { Text("Recipient") },
                     modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Next,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onNext = { focusManager.moveFocus(FocusDirection.Down) },
+                    ),
                 )
                 Row {
                     TextButton(onClick = {
@@ -570,8 +657,21 @@ private fun SendDialog(
                     label = { Text("Amount in DOGE") },
                     enabled = !sendMax,
                     modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Decimal,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = { startReviewOrConfirm() },
+                    ),
                 )
-                TextButton(onClick = { sendMax = true; amount = ""; preview = null }) { Text("Max") }
+                TextButton(onClick = {
+                    dismissKeyboard()
+                    sendMax = true
+                    amount = ""
+                    preview = null
+                }) { Text("Max") }
                 preview?.let {
                     Text("Recipient", color = Muted, fontSize = 12.sp)
                     Text(it.recipient, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
@@ -586,8 +686,14 @@ private fun SendDialog(
                         )
                     }
                 }
-                txid?.let { Text(it, fontFamily = FontFamily.Monospace, fontSize = 12.sp) }
-                error?.let { Text(it, color = Danger) }
+                Button(
+                    onClick = { startReviewOrConfirm() },
+                    enabled = txid != null || !sendInFlight,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = Ink),
+                ) {
+                    Text(if (txid != null) "Done" else if (preview == null) "Review" else "Confirm send")
+                }
             }
         },
     )
@@ -679,13 +785,20 @@ private fun SettingsDialog(
 
     AlertDialog(
         onDismissRequest = { dismissSettings() },
+        modifier = Modifier.imePadding(),
         confirmButton = { TextButton(onClick = { dismissSettings() }) { Text("Done") } },
         title = { Text("Settings") },
         properties = SecureDialogProperties,
         text = {
             EnforceSecureDialogWindow()
+            val focusManager = LocalFocusManager.current
+            val keyboard = LocalSoftwareKeyboardController.current
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
+                modifier = Modifier
+                    .safeDrawingPadding()
+                    .verticalScroll(rememberScrollState())
+                    .dismissKeyboardOnTap()
+                    .padding(bottom = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 if (state.network.isTestnet) TestnetBadge()
@@ -694,7 +807,25 @@ private fun SettingsDialog(
                     OutlinedButton(onClick = { viewModel.setNetwork(DogecoinNetwork.MAINNET) }) { Text("Mainnet") }
                     OutlinedButton(onClick = { viewModel.setNetwork(DogecoinNetwork.TESTNET) }) { Text("Testnet") }
                 }
-                OutlinedTextField(api, { api = it }, label = { Text("API base URL") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(
+                    api,
+                    { api = it },
+                    label = { Text("API base URL") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Uri,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            focusManager.clearFocus()
+                            keyboard?.hide()
+                        },
+                    ),
+                )
                 TextButton(onClick = {
                     authenticate(
                         "Save API URL",
@@ -731,6 +862,7 @@ private fun SettingsDialog(
                     TextButton(onClick = { revealSession = RevealSessionMachine.hide(revealSession) }) { Text("Hide phrase") }
                 }
                 TextButton(onClick = { confirmWipe = true }) { Text("Wipe wallet", color = Danger) }
+                Text("Dogewallet v${BuildConfig.VERSION_NAME}", color = Muted, fontSize = 12.sp)
             }
         },
     )
@@ -759,7 +891,7 @@ private fun SettingsDialog(
             properties = SecureDialogProperties,
             text = {
                 EnforceSecureDialogWindow()
-                Text("This deletes the wallet from this device.")
+                Text("This deletes the wallet from this device.", modifier = Modifier.safeDrawingPadding())
             },
         )
     }
@@ -838,7 +970,23 @@ private fun TestnetBadge() {
 private fun shortTx(txid: String): String =
     if (txid.length <= 16) txid else "${txid.take(8)}…${txid.takeLast(8)}"
 
-private val SecureDialogProperties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)
+private val SecureDialogProperties = DialogProperties(
+    securePolicy = SecureFlagPolicy.SecureOn,
+    decorFitsSystemWindows = false,
+)
+
+@Composable
+private fun Modifier.dismissKeyboardOnTap(): Modifier {
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    return clickable(
+        indication = null,
+        interactionSource = remember { MutableInteractionSource() },
+    ) {
+        focusManager.clearFocus()
+        keyboard?.hide()
+    }
+}
 
 @Composable
 private fun EnforceSecureDialogWindow() {

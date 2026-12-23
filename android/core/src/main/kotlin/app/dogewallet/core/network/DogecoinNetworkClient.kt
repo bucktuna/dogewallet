@@ -31,7 +31,15 @@ interface DogecoinNetworkClient {
 }
 
 class UrlConnectionTransport : HttpTransport {
-    override fun get(url: String): String = request(url, "GET", null, null)
+    override fun get(url: String): String {
+        return try {
+            request(url, "GET", null, null)
+        } catch (error: Exception) {
+            if (!HttpRateLimit.isRateLimited(error.message)) throw error
+            Thread.sleep(HttpRateLimit.GET_RETRY_DELAY_MS)
+            request(url, "GET", null, null)
+        }
+    }
 
     override fun post(url: String, body: String, contentType: String): String =
         request(url, "POST", body, contentType)
@@ -57,7 +65,7 @@ class UrlConnectionTransport : HttpTransport {
         } ?: ByteArray(0)
         val text = bytes.toString(Charsets.UTF_8)
         if (HttpRedirectPolicy.isRedirect(code) || code !in 200..299) {
-            throw IllegalStateException("HTTP $code from wallet API")
+            throw IllegalStateException(HttpErrorBody.message(code, text))
         }
         return text
     }

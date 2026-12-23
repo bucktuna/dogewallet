@@ -57,7 +57,13 @@ public struct URLSessionTransport: HTTPTransport {
         var request = URLRequest(url: url)
         request.setValue("BuckDogewallet/1.0", forHTTPHeaderField: "User-Agent")
         request.timeoutInterval = 20
-        return try await Self.fetch(request)
+        do {
+            return try await Self.fetch(request)
+        } catch {
+            guard HTTPRateLimit.isRateLimited(error.localizedDescription) else { throw error }
+            try await Task.sleep(nanoseconds: HTTPRateLimit.getRetryDelayNanoseconds)
+            return try await Self.fetch(request)
+        }
     }
 
     public func post(url: URL, body: Data, contentType: String) async throws -> Data {
@@ -74,12 +80,11 @@ public struct URLSessionTransport: HTTPTransport {
     private static func fetch(_ request: URLRequest) async throws -> Data {
         #if canImport(FoundationNetworking)
         let (data, response) = try await session.data(for: request)
-        try check(response)
         try HTTPResponseLimit.requireBody(data)
+        try check(response, body: data)
         return data
         #else
         let (bytes, response) = try await session.bytes(for: request)
-        try check(response)
         var data = Data()
         if let http = response as? HTTPURLResponse, http.expectedContentLength > 0 {
             data.reserveCapacity(min(Int(http.expectedContentLength), HTTPResponseLimit.maxBytes))
@@ -97,15 +102,20 @@ public struct URLSessionTransport: HTTPTransport {
             try HTTPResponseLimit.append(chunk, onto: &data)
         }
         try HTTPResponseLimit.requireBody(data)
+        try check(response, body: data)
         return data
         #endif
     }
 
-    private static func check(_ response: URLResponse) throws {
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+    private static func check(_ response: URLResponse, body: Data) throws {
+        guard let http = response as? HTTPURLResponse else {
             throw WalletError.network("Wallet API request failed.")
         }
         try HTTPResponseLimit.requireContentLength(http.expectedContentLength)
+        guard (200..<300).contains(http.statusCode) else {
+            let text = String(decoding: body, as: UTF8.self)
+            throw WalletError.network(HTTPErrorBody.message(code: http.statusCode, body: text))
+        }
     }
 }
 
@@ -268,13 +278,21 @@ public struct BlockCypherClient: DogecoinNetworkClient {
     }
 
     public func broadcast(rawTxHex: String) async throws -> String {
-        let body = try JSONSerialization.data(withJSONObject: ["tx": rawTxHex])
-        let json = try await jsonObject(transport.post(url: url("/txs/push"), body: body, contentType: "application/json"))
-        if let tx = json["tx"] as? [String: Any], let hash = tx["hash"] as? String, !hash.isEmpty {
-            return hash
+        let localTxid = try BroadcastTxid.fromRawHex(rawTxHex)
+        do {
+            let body = try JSONSerialization.data(withJSONObject: ["tx": rawTxHex])
+            let json = try await jsonObject(transport.post(url: url("/txs/push"), body: body, contentType: "application/json"))
+            if let tx = json["tx"] as? [String: Any], let hash = tx["hash"] as? String, !hash.isEmpty {
+                return hash
+            }
+            if let hash = json["hash"] as? String, !hash.isEmpty { return hash }
+            throw WalletError.network("Broadcast response missing txid.")
+        } catch {
+            if BroadcastTxid.isAlreadyAccepted(errorMessage: error.localizedDescription, expectedTxid: localTxid) {
+                return localTxid
+            }
+            throw error
         }
-        if let hash = json["hash"] as? String, !hash.isEmpty { return hash }
-        throw WalletError.network("Broadcast response missing txid.")
     }
 
     private func url(_ path: String) throws -> URL {
@@ -344,10 +362,18 @@ public struct EsploraClient: DogecoinNetworkClient {
     }
 
     public func broadcast(rawTxHex: String) async throws -> String {
-        let data = try await transport.post(url: url("/tx"), body: Data(rawTxHex.utf8), contentType: "text/plain")
-        let txid = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !txid.isEmpty else { throw WalletError.network("Broadcast response missing txid.") }
-        return txid
+        let localTxid = try BroadcastTxid.fromRawHex(rawTxHex)
+        do {
+            let data = try await transport.post(url: url("/tx"), body: Data(rawTxHex.utf8), contentType: "text/plain")
+            let txid = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !txid.isEmpty else { throw WalletError.network("Broadcast response missing txid.") }
+            return txid
+        } catch {
+            if BroadcastTxid.isAlreadyAccepted(errorMessage: error.localizedDescription, expectedTxid: localTxid) {
+                return localTxid
+            }
+            throw error
+        }
     }
 
     private func txArray(_ path: String) async throws -> [[String: Any]] {

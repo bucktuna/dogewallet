@@ -97,7 +97,16 @@ class EsploraClient(
     }
 
     override fun broadcast(rawTxHex: String): String {
-        return transport.post("$baseUrl/tx", rawTxHex, "text/plain").trim()
+        val localTxid = app.dogewallet.core.BroadcastTxid.fromRawHex(rawTxHex)
+        return try {
+            transport.post("$baseUrl/tx", rawTxHex, "text/plain").trim()
+        } catch (error: Exception) {
+            if (app.dogewallet.core.BroadcastTxid.isAlreadyAccepted(error.message.orEmpty(), localTxid)) {
+                localTxid
+            } else {
+                throw error
+            }
+        }
     }
 }
 

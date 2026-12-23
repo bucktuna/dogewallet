@@ -39,6 +39,8 @@ struct SettingsView: View {
                     TextField("API base URL", text: $apiURL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                        .submitLabel(.done)
                     Button("Save API URL") {
                         Task {
                             do {
@@ -83,7 +85,13 @@ struct SettingsView: View {
                 } footer: {
                     Text("This removes the recovery phrase from this device. You can restore it only with your backup.")
                 }
+                Section {
+                    Text("Dogewallet v\(AppVersion.short)")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Settings")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

@@ -8,7 +8,8 @@ object Amount {
     const val KOINU_PER_DOGE: Long = 100_000_000L
     const val DUST_KOINU: Long = 1_000_000L // 0.01 DOGE soft dust / change discard
     const val HARD_DUST_KOINU: Long = 100_000L // 0.001 DOGE
-    const val FEE_KOINU_PER_BYTE: Long = 1_000L // 0.01 DOGE/kB
+    const val FEE_KOINU_PER_BYTE: Long = 10_000L // 0.1 DOGE/kB
+    const val MIN_TX_FEE_KOINU: Long = 1_000_000L // 0.01 DOGE minimum relay fee
     const val MAX_TX_FEE_KOINU: Long = 10_000_000_000L // 100 DOGE, Dogecoin Core DEFAULT_TRANSACTION_MAXFEE
     const val HIGH_TX_FEE_PER_KB: Long = 1_000_000_000L // 10 DOGE/kB
     const val HIGH_TX_FEE_KOINU: Long = 100_000_000L // 1 DOGE
@@ -50,12 +51,18 @@ object Amount {
     fun estimateSize(inputCount: Int, outputCount: Int): Int =
         CoinSelection.estimateSize(inputCount, outputCount)
 
-    fun estimateFee(inputCount: Int, outputCount: Int): Long =
-        try {
-            Math.multiplyExact(estimateSize(inputCount, outputCount).toLong(), FEE_KOINU_PER_BYTE)
+    fun feeForSize(sizeBytes: Int): Long {
+        require(sizeBytes >= 0) { "fee overflow" }
+        val rated = try {
+            Math.multiplyExact(sizeBytes.toLong(), FEE_KOINU_PER_BYTE)
         } catch (_: ArithmeticException) {
             throw IllegalArgumentException("fee overflow")
         }
+        return maxOf(MIN_TX_FEE_KOINU, rated)
+    }
+
+    fun estimateFee(inputCount: Int, outputCount: Int): Long =
+        feeForSize(estimateSize(inputCount, outputCount))
 
     fun requireFeeWithinCap(feeKoinu: Long) {
         require(feeKoinu >= 0 && feeKoinu <= MAX_TX_FEE_KOINU) {

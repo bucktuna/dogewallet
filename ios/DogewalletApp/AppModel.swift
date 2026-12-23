@@ -22,6 +22,7 @@ final class AppModel: ObservableObject {
     private var lockState = WalletLockState.empty
     private var refreshGeneration: UInt64 = 0
     private var refreshTask: Task<Void, Never>?
+    private let recentlySpent = RecentlySpentOutpoints()
     private let defaults = UserDefaults.standard
 
     init() {
@@ -93,6 +94,7 @@ final class AppModel: ObservableObject {
         guard lockState.canUseWallet else { return }
         let mnemonic = account?.mnemonic
         invalidateRefresh()
+        recentlySpent.clear()
         account?.wipe()
         account = nil
         network = newNetwork
@@ -153,7 +155,7 @@ final class AppModel: ObservableObject {
                     resultNetwork: networkAtStart.rawValue,
                     currentNetwork: self.network.rawValue
                 ) else { return }
-                self.errorMessage = "Could not refresh from the Dogecoin API."
+                self.errorMessage = RefreshError.message(error)
             }
         }
         refreshTask = task
@@ -174,7 +176,7 @@ final class AppModel: ObservableObject {
         isPreparingSend = true
         defer { isPreparingSend = false }
         let client = try NetworkClientFactory.create(baseURL: apiBaseURL)
-        let utxos = try await client.getUTXOs(address: account.address)
+        let utxos = recentlySpent.filter(try await client.getUTXOs(address: account.address))
         let expectedScript = try UtxoVerifier.expectedP2PKHScript(account: account)
         for utxo in utxos {
             try UtxoVerifier.verifyReportedScript(utxo, expectedScript: expectedScript)
@@ -209,8 +211,27 @@ final class AppModel: ObservableObject {
         let signed = try SpendService.sign(account: account, preview: preview)
         let serverTxid = try await client.broadcast(rawTxHex: signed.rawHex)
         let localTxid = try BroadcastTxid.verifiedLocalTxid(serverTxid: serverTxid, localTxid: signed.txid)
-        await refresh()
+        recentlySpent.record(preview.plan.selected)
+        applyOptimisticSend(preview, txid: localTxid)
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: HTTPRateLimit.postSendRefreshDelayNanoseconds)
+            await self?.refresh()
+        }
         return SignedTransaction(rawHex: signed.rawHex, txid: localTxid, feeKoinu: signed.feeKoinu, sizeBytes: signed.sizeBytes)
+    }
+
+    private func applyOptimisticSend(_ preview: SendPreview, txid: String) {
+        let spent = (try? Amount.add(preview.amountKoinu, preview.feeKoinu)) ?? preview.amountKoinu
+        let pending = HistoryItem(
+            txid: txid,
+            amountKoinu: -spent,
+            confirmations: 0,
+            timestampEpochSeconds: Int64(Date().timeIntervalSince1970),
+            incoming: false
+        )
+        history = [pending] + history.filter { $0.txid.lowercased() != txid.lowercased() }
+        balanceKoinu = max(0, balanceKoinu - spent)
+        errorMessage = nil
     }
 
     func revealMnemonic() async throws -> String {
@@ -222,6 +243,7 @@ final class AppModel: ObservableObject {
     func wipe() async throws {
         try await requireFreshAuth(reason: "Confirm wiping this Dogewallet")
         invalidateRefresh()
+        recentlySpent.clear()
         account?.wipe()
         account = nil
         KeychainStore.deleteMnemonic()
@@ -269,6 +291,7 @@ final class AppModel: ObservableObject {
     }
 
     private func clearUnlockedSession() {
+        recentlySpent.clear()
         account?.wipe()
         account = nil
         clearWalletSurface()

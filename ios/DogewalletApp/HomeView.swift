@@ -68,6 +68,11 @@ struct HomeView: View {
                             .font(.footnote)
                             .foregroundStyle(DogeTheme.danger)
                     }
+                    Text("Dogewallet v\(AppVersion.short)")
+                        .font(.caption)
+                        .foregroundStyle(DogeTheme.muted)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 8)
                 }
                 .padding(24)
             }

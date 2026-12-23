@@ -123,6 +123,7 @@ struct OnboardingView: View {
             }
             .padding(24)
         }
+        .scrollDismissesKeyboard(.interactively)
         .background(DogeTheme.paper.ignoresSafeArea())
     }
 
@@ -137,23 +138,25 @@ struct OnboardingView: View {
     }
 
     private var importView: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Import wallet")
-                .font(.title2.weight(.semibold))
-            Text("Enter your 12–24 word recovery phrase.")
-                .foregroundStyle(DogeTheme.muted)
-            MnemonicImportEditor(text: $importText)
-                .frame(minHeight: 140)
-                .padding(8)
-                .background(DogeTheme.card)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            Spacer()
-            Button("Import") {
-                do { try model.importMnemonic(importText) } catch { self.error = error.localizedDescription }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Import wallet")
+                    .font(.title2.weight(.semibold))
+                Text("Enter your 12–24 word recovery phrase.")
+                    .foregroundStyle(DogeTheme.muted)
+                MnemonicImportEditor(text: $importText)
+                    .frame(minHeight: 140)
+                    .padding(8)
+                    .background(DogeTheme.card)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                Button("Import") {
+                    do { try model.importMnemonic(importText) } catch { self.error = error.localizedDescription }
+                }
+                .buttonStyle(PrimaryButtonStyle())
             }
-            .buttonStyle(PrimaryButtonStyle())
+            .padding(24)
         }
-        .padding(24)
+        .scrollDismissesKeyboard(.interactively)
         .background(DogeTheme.paper.ignoresSafeArea())
     }
 }

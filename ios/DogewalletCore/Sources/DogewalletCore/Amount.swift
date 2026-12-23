@@ -4,7 +4,8 @@ public enum Amount {
     public static let koinuPerDoge: Int64 = 100_000_000
     public static let dustKoinu: Int64 = 1_000_000
     public static let hardDustKoinu: Int64 = 100_000
-    public static let feeKoinuPerByte: Int64 = 1_000
+    public static let feeKoinuPerByte: Int64 = 10_000
+    public static let minTxFeeKoinu: Int64 = 1_000_000 // 0.01 DOGE minimum relay fee
     public static let maxTxFeeKoinu: Int64 = 10_000_000_000 // 100 DOGE, Dogecoin Core DEFAULT_TRANSACTION_MAXFEE
     public static let highTxFeePerKb: Int64 = 1_000_000_000 // 10 DOGE/kB
     public static let highTxFeeKoinu: Int64 = 100_000_000 // 1 DOGE
@@ -55,8 +56,14 @@ public enum Amount {
         CoinSelection.estimateSize(inputCount: inputCount, outputCount: outputCount)
     }
 
+    public static func feeForSize(_ sizeBytes: Int) throws -> Int64 {
+        guard sizeBytes >= 0 else { throw WalletError.invalidAmount }
+        let rated = try multiply(Int64(sizeBytes), feeKoinuPerByte)
+        return max(minTxFeeKoinu, rated)
+    }
+
     public static func estimateFee(inputCount: Int, outputCount: Int) throws -> Int64 {
-        try multiply(Int64(estimateSize(inputCount: inputCount, outputCount: outputCount)), feeKoinuPerByte)
+        try feeForSize(estimateSize(inputCount: inputCount, outputCount: outputCount))
     }
 
     public static func requireFeeWithinCap(_ feeKoinu: Int64) throws {

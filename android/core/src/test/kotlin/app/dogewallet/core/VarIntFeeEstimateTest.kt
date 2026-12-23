@@ -31,6 +31,19 @@ class VarIntFeeEstimateTest {
     private fun assertEstimate(inputCount: Int, outputCount: Int, expectedSize: Int) {
         assertEquals(expectedSize, CoinSelection.estimateSize(inputCount, outputCount))
         assertEquals(expectedSize, Amount.estimateSize(inputCount, outputCount))
-        assertEquals(expectedSize.toLong() * Amount.FEE_KOINU_PER_BYTE, Amount.estimateFee(inputCount, outputCount))
+        val rated = expectedSize.toLong() * Amount.FEE_KOINU_PER_BYTE
+        assertEquals(maxOf(Amount.MIN_TX_FEE_KOINU, rated), Amount.estimateFee(inputCount, outputCount))
+    }
+
+    @Test
+    fun feeRateAndMinimumFloor() {
+        assertEquals(10_000L, Amount.FEE_KOINU_PER_BYTE)
+        assertEquals(1_000_000L, Amount.MIN_TX_FEE_KOINU)
+        assertEquals(1_000_000L, Amount.feeForSize(1))
+        assertEquals(1_000_000L, Amount.feeForSize(99))
+        assertEquals(1_000_000L, Amount.feeForSize(100))
+        assertEquals(1_010_000L, Amount.feeForSize(101))
+        assertEquals(1_920_000L, Amount.estimateFee(1, 1))
+        assertEquals(Amount.estimateFee(1, 1), Amount.feeForSize(192))
     }
 }
