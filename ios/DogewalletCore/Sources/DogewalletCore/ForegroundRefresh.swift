@@ -1,10 +1,10 @@
 import Foundation
 
-/// Foreground Home refresh cadence. The interval sits inside the 45–60s window,
-/// and resume refreshes are skipped when a refresh already ran recently.
+/// Foreground Home refresh cadence. SoChain allows frequent polling, so Home
+/// refreshes every 15s and backs off up to 120s after HTTP 429.
 public enum ForegroundRefresh {
-    public static let intervalNanoseconds: UInt64 = 50_000_000_000
-    public static let maxIntervalNanoseconds: UInt64 = 300_000_000_000
+    public static let intervalNanoseconds: UInt64 = 15_000_000_000
+    public static let maxIntervalNanoseconds: UInt64 = 120_000_000_000
     public static let resumeThrottle: TimeInterval = 5
 
     public static func shouldRefreshOnResume(

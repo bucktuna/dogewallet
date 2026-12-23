@@ -16,7 +16,7 @@ enum class DogecoinNetwork(
         p2pkhVersion = 0x1e,
         p2shVersion = 0x16,
         wifVersion = 0x9e,
-        defaultApiBaseUrl = "https://api.blockcypher.com/v1/doge/main",
+        defaultApiBaseUrl = "https://sochain.com/api/v3",
     ),
     TESTNET(
         displayName = "Testnet",
@@ -25,7 +25,7 @@ enum class DogecoinNetwork(
         p2pkhVersion = 0x71,
         p2shVersion = 0xc4,
         wifVersion = 0xf1,
-        defaultApiBaseUrl = "https://doge-electrs-testnet-demo.qed.me",
+        defaultApiBaseUrl = "https://sochain.com/api/v3",
     );
 
     val isTestnet: Boolean get() = this == TESTNET

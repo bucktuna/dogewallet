@@ -261,7 +261,7 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
         refreshJob = viewModelScope.launch {
             _state.update { it.copy(refreshing = true) }
             try {
-                val client = NetworkClientFactory.create(api)
+                val client = NetworkClientFactory.create(api, networkAtStart)
                 val summary = withContext(Dispatchers.IO) {
                     client.getAddressSummary(address)
                 }
@@ -322,7 +322,7 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
         _state.update { it.copy(isPreparingSend = true) }
         try {
             val parsed = DogecoinAddress.parsePaymentUri(recipient, current.network)
-            val client = NetworkClientFactory.create(_state.value.apiBaseUrl)
+            val client = NetworkClientFactory.create(_state.value.apiBaseUrl, current.network)
             val expectedScript = UtxoVerifier.expectedP2PKHScript(current)
             return withContext(Dispatchers.IO) {
                 val utxos = recentlySpent.filter(client.getUtxos(current.address))
@@ -349,7 +349,7 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
         sending = true
         _state.update { it.copy(isSending = true) }
         try {
-            val client = NetworkClientFactory.create(_state.value.apiBaseUrl)
+            val client = NetworkClientFactory.create(_state.value.apiBaseUrl, current.network)
             val signed = withContext(Dispatchers.IO) {
                 UtxoVerifier.verifySelected(
                     preview.plan.selected,

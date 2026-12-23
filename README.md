@@ -100,10 +100,19 @@ The wallet never signs a transaction whose fee is above `10_000_000_000` koinu (
 
 | Network | Default base URL | Style |
 | --- | --- | --- |
-| Mainnet | `https://api.blockcypher.com/v1/doge/main` | BlockCypher |
-| Testnet | `https://doge-electrs-testnet-demo.qed.me` | Esplora |
+| Mainnet | `https://sochain.com/api/v3` | SoChain v3 (`DOGE`) |
+| Testnet | `https://sochain.com/api/v3` | SoChain v3 (`DOGETEST`) |
 
-If the configured URL contains `blockcypher.com` or `/v1/doge/`, the BlockCypher client is used. Any other URL is treated as an Esplora-compatible API.
+If the configured URL contains `sochain.com`, the SoChain client is used. If it contains `blockcypher.com` or `/v1/doge/`, the BlockCypher client is used. Any other URL is treated as an Esplora-compatible API. A blank stored URL, or the old default BlockCypher URLs `https://api.blockcypher.com/v1/doge/main` and `https://api.blockcypher.com/v1/doge/test3`, migrate to SoChain automatically.
+
+SoChain v3 is read-only. Balance, history, and UTXOs come from SoChain. Broadcast posts to BlockCypher `POST /txs/push`. On Mainnet, HTTP 429 or 5xx from BlockCypher falls back to Blockchair `POST https://api.blockchair.com/dogecoin/push/transaction`.
+
+SoChain:
+
+- `GET /balance/{NET}/{address}`
+- `GET /transactions/{NET}/{address}/1`
+- `GET /unspent_outputs/{NET}/{address}/{page}`
+- `GET /transaction/{NET}/{txid}`
 
 BlockCypher:
 

@@ -5,14 +5,15 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.time.ZoneId
+import java.util.Locale
 
 class ForegroundRefreshTest {
     @Test
-    fun intervalIsInsideTheFortyFiveToSixtySecondWindow() {
-        assertTrue(ForegroundRefresh.INTERVAL_MS in 45_000L..60_000L)
-        assertEquals(50_000L, ForegroundRefresh.INTERVAL_MS)
+    fun intervalIsFifteenSecondsWithTwoMinuteBackoffCap() {
+        assertEquals(15_000L, ForegroundRefresh.INTERVAL_MS)
         assertEquals(5_000L, ForegroundRefresh.RESUME_THROTTLE_MS)
-        assertEquals(300_000L, ForegroundRefresh.MAX_INTERVAL_MS)
+        assertEquals(120_000L, ForegroundRefresh.MAX_INTERVAL_MS)
     }
 
     @Test
@@ -32,13 +33,13 @@ class ForegroundRefreshTest {
     fun backoffResetsOnUnlockResumeAndManualRefresh() {
         val status = BalanceSyncStatus()
         status.onRefreshFailure(rateLimited = true)
-        assertEquals(100_000L, status.intervalMs)
+        assertEquals(30_000L, status.intervalMs)
         status.resetBackoff()
-        assertEquals(50_000L, status.intervalMs)
+        assertEquals(15_000L, status.intervalMs)
 
         status.onRefreshFailure(rateLimited = true)
         status.onRefreshFailure(rateLimited = true)
-        assertEquals(200_000L, status.intervalMs)
+        assertEquals(60_000L, status.intervalMs)
         status.resetBackoff()
         assertEquals(ForegroundRefresh.INTERVAL_MS, status.intervalMs)
     }
@@ -59,62 +60,55 @@ class ForegroundRefreshTest {
         status.onRefreshSuccess(1_700_000_000_000L)
         assertEquals(1_700_000_000_000L, status.lastSyncedAtMs)
         assertFalse(status.isRateLimited)
-        assertEquals(50_000L, status.intervalMs)
+        assertEquals(15_000L, status.intervalMs)
 
         status.onRefreshFailure(rateLimited = true)
         status.onNetworkChange()
         assertFalse(status.isRateLimited)
-        assertEquals(50_000L, status.intervalMs)
+        assertEquals(15_000L, status.intervalMs)
     }
 }
 
 class BalanceFreshnessTest {
+    private val utc = ZoneId.of("UTC")
+    private val us = Locale.US
+    // 2023-11-14 13:49:12 UTC
+    private val syncedAt = 1_699_969_752_000L
+
     @Test
-    fun freshnessLabelPrefersRefreshingThenRateLimitThenRelativeTime() {
+    fun freshnessLabelPrefersRefreshingThenRateLimitThenClockTime() {
         assertEquals(
             "Refreshing...",
-            BalanceFreshness.label(true, true, 1_000L, 2_000L),
+            BalanceFreshness.label(true, true, 1_000L, 2_000L, utc, us),
         )
         assertEquals(
             "Waiting on API, retrying...",
-            BalanceFreshness.label(false, true, 1_000L, 2_000L),
+            BalanceFreshness.label(false, true, 1_000L, 2_000L, utc, us),
         )
-        assertEquals(null, BalanceFreshness.label(false, false, null, 2_000L))
+        assertEquals(null, BalanceFreshness.label(false, false, null, 2_000L, utc, us))
         assertEquals(
-            "Updated just now",
-            BalanceFreshness.label(false, false, 10_000L, 69_999L),
-        )
-        assertEquals(
-            "Updated 1m ago",
-            BalanceFreshness.label(false, false, 10_000L, 70_000L),
+            "Updated 1:49:12 PM",
+            BalanceFreshness.label(false, false, syncedAt, syncedAt + 5_000L, utc, us),
         )
         assertEquals(
-            "Updated 2m ago",
-            BalanceFreshness.label(false, false, 10_000L, 130_000L),
-        )
-        assertEquals(
-            "Updated 59m ago",
-            BalanceFreshness.label(false, false, 0L, 59 * 60_000L),
-        )
-        assertEquals(
-            "Updated >1h ago",
-            BalanceFreshness.label(false, false, 0L, 60 * 60_000L),
+            "Updated 1:49:12 PM",
+            BalanceFreshness.label(false, false, syncedAt, syncedAt + 3_600_000L, utc, us),
         )
     }
 
     @Test
-    fun http429BackoffDoublesUntilFiveMinutesThenResetsOnSuccess() {
+    fun http429BackoffDoublesUntilTwoMinutesThenResetsOnSuccess() {
         var interval = ForegroundRefresh.INTERVAL_MS
         interval = ForegroundRefresh.nextIntervalMs(interval, rateLimited = true)
-        assertEquals(100_000L, interval)
+        assertEquals(30_000L, interval)
         interval = ForegroundRefresh.nextIntervalMs(interval, rateLimited = true)
-        assertEquals(200_000L, interval)
+        assertEquals(60_000L, interval)
         interval = ForegroundRefresh.nextIntervalMs(interval, rateLimited = true)
-        assertEquals(300_000L, interval)
+        assertEquals(120_000L, interval)
         interval = ForegroundRefresh.nextIntervalMs(interval, rateLimited = true)
-        assertEquals(300_000L, interval)
+        assertEquals(120_000L, interval)
         interval = ForegroundRefresh.nextIntervalMs(interval, rateLimited = false)
-        assertEquals(50_000L, interval)
+        assertEquals(15_000L, interval)
     }
 }
 

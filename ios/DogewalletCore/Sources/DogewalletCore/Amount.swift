@@ -36,6 +36,36 @@ public enum Amount {
         return total
     }
 
+    /// Parse a signed decimal DOGE string into koinu without floating point.
+    /// Zero and negative values are allowed so SoChain unconfirmed balances work.
+    public static func parseSignedDoge(_ input: String) throws -> Int64 {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { throw WalletError.invalidAmount }
+        guard text.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value != 0x7F }) else {
+            throw WalletError.invalidAmount
+        }
+        let negative = text.hasPrefix("-")
+        let unsigned = negative ? String(text.dropFirst()) : text
+        guard !unsigned.isEmpty, !unsigned.hasPrefix("+"), !unsigned.hasPrefix("-") else {
+            throw WalletError.invalidAmount
+        }
+        let pattern = #"^[0-9]+(\.[0-9]{1,8})?$"#
+        guard unsigned.range(of: pattern, options: .regularExpression) != nil else {
+            throw WalletError.invalidAmount
+        }
+        let parts = unsigned.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count <= 2, let whole = Int64(parts[0]) else { throw WalletError.invalidAmount }
+        var frac = "00000000"
+        if parts.count == 2 {
+            frac = parts[1] + String(repeating: "0", count: 8 - parts[1].count)
+        }
+        guard let fracValue = Int64(frac) else { throw WalletError.invalidAmount }
+        let scaled = try multiply(whole, koinuPerDoge)
+        let total = try add(scaled, fracValue)
+        guard total <= maxMoneyKoinu else { throw WalletError.invalidAmount }
+        return negative ? -total : total
+    }
+
     public static func formatDoge(_ koinu: Int64) -> String {
         let sign = koinu < 0 ? "-" : ""
         let absValue: Int64

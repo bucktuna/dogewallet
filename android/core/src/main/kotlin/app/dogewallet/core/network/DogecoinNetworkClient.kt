@@ -1,5 +1,6 @@
 package app.dogewallet.core.network
 
+import app.dogewallet.core.DogecoinNetwork
 import app.dogewallet.core.Utxo
 
 data class WalletBalance(
@@ -87,12 +88,16 @@ object HttpRedirectPolicy {
 }
 
 object NetworkClientFactory {
-    fun create(baseUrl: String, transport: HttpTransport = UrlConnectionTransport()): DogecoinNetworkClient {
+    fun create(
+        baseUrl: String,
+        network: DogecoinNetwork = DogecoinNetwork.MAINNET,
+        transport: HttpTransport = UrlConnectionTransport(),
+    ): DogecoinNetworkClient {
         val trimmed = ApiUrl.requireHttps(baseUrl)
-        return if (trimmed.contains("blockcypher.com", ignoreCase = true) || trimmed.contains("/v1/doge/")) {
-            BlockCypherClient(trimmed, transport)
-        } else {
-            EsploraClient(trimmed, transport)
+        return when {
+            ApiBackend.isSoChain(trimmed) -> SoChainClient(trimmed, network, transport)
+            ApiBackend.isBlockCypher(trimmed) -> BlockCypherClient(trimmed, transport)
+            else -> EsploraClient(trimmed, transport)
         }
     }
 }

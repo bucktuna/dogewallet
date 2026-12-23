@@ -1,29 +1,24 @@
 import Foundation
 
-/// Tiny Home caption under the balance. Relative times use whole minutes and
-/// never trigger a network call.
+/// Tiny Home caption under the balance. After a successful sync it shows the
+/// local clock time so each refresh tick is visible.
 public enum BalanceFreshness {
     public static func label(
         isRefreshing: Bool,
         isRateLimited: Bool,
         lastSyncedAt: Date?,
-        now: Date = Date()
+        now: Date = Date(),
+        timeZone: TimeZone = .current,
+        locale: Locale = .current
     ) -> String? {
         if isRefreshing { return "Refreshing..." }
         if isRateLimited { return "Waiting on API, retrying..." }
         guard let lastSyncedAt else { return nil }
-        let age = max(0, now.timeIntervalSince(lastSyncedAt))
-        let minutes = Int(age / 60)
-        switch minutes {
-        case ..<1:
-            return "Updated just now"
-        case 1:
-            return "Updated 1m ago"
-        case 2..<60:
-            return "Updated \(minutes)m ago"
-        default:
-            return "Updated >1h ago"
-        }
+        let formatter = DateFormatter()
+        formatter.locale = locale
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "h:mm:ss a"
+        return "Updated \(formatter.string(from: lastSyncedAt))"
     }
 }
 

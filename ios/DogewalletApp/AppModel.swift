@@ -36,12 +36,7 @@ final class AppModel: ObservableObject {
         if let raw = defaults.string(forKey: "network"), let stored = DogecoinNetwork(rawValue: raw) {
             network = stored
         }
-        if let stored = defaults.string(forKey: apiKey(for: network)),
-           let valid = try? ApiURL.requireHttps(stored) {
-            apiBaseURL = valid
-        } else {
-            apiBaseURL = network.defaultAPIBaseURL
-        }
+        apiBaseURL = ApiBackend.resolveStoredURL(defaults.string(forKey: apiKey(for: network)), network: network)
         restore()
     }
 
@@ -109,12 +104,7 @@ final class AppModel: ObservableObject {
         account = nil
         network = newNetwork
         defaults.set(newNetwork.rawValue, forKey: "network")
-        if let stored = defaults.string(forKey: apiKey(for: newNetwork)),
-           let valid = try? ApiURL.requireHttps(stored) {
-            apiBaseURL = valid
-        } else {
-            apiBaseURL = newNetwork.defaultAPIBaseURL
-        }
+        apiBaseURL = ApiBackend.resolveStoredURL(defaults.string(forKey: apiKey(for: newNetwork)), network: newNetwork)
         clearWalletSurface()
         lastSyncedAt = nil
         isRateLimited = false
@@ -129,7 +119,8 @@ final class AppModel: ObservableObject {
     func setAPIBaseURL(_ url: String) async throws {
         try await requireFreshAuth(reason: "Confirm changing the Dogewallet API URL")
         let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
-        apiBaseURL = trimmed.isEmpty ? network.defaultAPIBaseURL : try ApiURL.requireHttps(trimmed)
+        let candidate = trimmed.isEmpty ? network.defaultAPIBaseURL : try ApiURL.requireHttps(trimmed)
+        apiBaseURL = ApiBackend.isLegacyDefaultBlockCypher(candidate) ? ApiBackend.sochainBaseURL : candidate
         defaults.set(apiBaseURL, forKey: apiKey(for: network))
         balanceSync.onNetworkChange()
         isRateLimited = false
@@ -155,7 +146,7 @@ final class AppModel: ObservableObject {
         let task = Task { [weak self] in
             guard let self else { return }
             do {
-                let client = try NetworkClientFactory.create(baseURL: api)
+                let client = try NetworkClientFactory.create(baseURL: api, network: networkAtStart)
                 let summary = try await client.getAddressSummary(address: address)
                 guard RefreshEpoch.accepts(
                     resultGeneration: generation,
@@ -209,7 +200,7 @@ final class AppModel: ObservableObject {
         guard lockState.canUseWallet, let account else { throw WalletAppError.locked }
         isPreparingSend = true
         defer { isPreparingSend = false }
-        let client = try NetworkClientFactory.create(baseURL: apiBaseURL)
+        let client = try NetworkClientFactory.create(baseURL: apiBaseURL, network: network)
         let utxos = recentlySpent.filter(try await client.getUTXOs(address: account.address))
         let expectedScript = try UtxoVerifier.expectedP2PKHScript(account: account)
         for utxo in utxos {
@@ -235,7 +226,7 @@ final class AppModel: ObservableObject {
         defer { isSending = false }
         try await requireFreshAuth(reason: "Confirm sending Dogecoin")
         guard lockState.canUseWallet, let account else { throw WalletAppError.locked }
-        let client = try NetworkClientFactory.create(baseURL: apiBaseURL)
+        let client = try NetworkClientFactory.create(baseURL: apiBaseURL, network: network)
         try await UtxoVerifier.verifySelected(
             preview.plan.selected,
             expectedScript: try UtxoVerifier.expectedP2PKHScript(account: account)

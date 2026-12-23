@@ -3,6 +3,7 @@ package app.dogewallet
 import android.content.Context
 import android.util.Base64
 import app.dogewallet.core.DogecoinNetwork
+import app.dogewallet.core.network.ApiBackend
 import app.dogewallet.core.network.ApiUrl
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -71,17 +72,15 @@ class SecureWalletStore(context: Context) {
     }
 
     fun apiBaseUrl(network: DogecoinNetwork): String {
-        val stored = settings.getString(apiKey(network), null)?.takeIf { it.isNotBlank() }
-        return if (stored == null) {
-            network.defaultApiBaseUrl
-        } else {
-            runCatching { ApiUrl.requireHttps(stored) }.getOrDefault(network.defaultApiBaseUrl)
-        }
+        val stored = settings.getString(apiKey(network), null)
+        return ApiBackend.resolveStoredUrl(stored, network)
     }
 
     fun setApiBaseUrl(network: DogecoinNetwork, url: String) {
-        val value = url.trim().ifBlank { network.defaultApiBaseUrl }
-        val validated = ApiUrl.requireHttps(value)
+        val candidate = url.trim().ifBlank { network.defaultApiBaseUrl }
+        val validated = ApiUrl.requireHttps(candidate).let { https ->
+            if (ApiBackend.isLegacyDefaultBlockCypher(https)) ApiBackend.SOCHAIN_BASE_URL else https
+        }
         if (!settings.edit().putString(apiKey(network), validated).commit()) {
             error("Could not save the API URL.")
         }

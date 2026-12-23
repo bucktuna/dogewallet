@@ -1,8 +1,13 @@
 package app.dogewallet.core
 
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
 /**
- * Tiny Home caption under the balance. Relative times use whole minutes and
- * never trigger a network call.
+ * Tiny Home caption under the balance. After a successful sync it shows the
+ * local clock time so each refresh tick is visible.
  */
 object BalanceFreshness {
     fun label(
@@ -10,18 +15,14 @@ object BalanceFreshness {
         isRateLimited: Boolean,
         lastSyncedAtMs: Long?,
         nowMs: Long,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        locale: Locale = Locale.getDefault(),
     ): String? {
         if (isRefreshing) return "Refreshing..."
         if (isRateLimited) return "Waiting on API, retrying..."
         val syncedAt = lastSyncedAtMs ?: return null
-        val ageMs = (nowMs - syncedAt).coerceAtLeast(0L)
-        val minutes = ageMs / 60_000L
-        return when {
-            minutes < 1L -> "Updated just now"
-            minutes == 1L -> "Updated 1m ago"
-            minutes < 60L -> "Updated ${minutes}m ago"
-            else -> "Updated >1h ago"
-        }
+        val formatter = DateTimeFormatter.ofPattern("h:mm:ss a", locale).withZone(zoneId)
+        return "Updated ${formatter.format(Instant.ofEpochMilli(syncedAt))}"
     }
 }
 

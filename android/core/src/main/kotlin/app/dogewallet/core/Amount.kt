@@ -35,6 +35,33 @@ object Amount {
         return koinu
     }
 
+    /**
+     * Parse a signed decimal DOGE string into koinu without floating point.
+     * Zero and negative values are allowed so SoChain unconfirmed balances work.
+     */
+    fun parseSignedDoge(input: String): Long {
+        val text = input.trim()
+        require(text.isNotEmpty()) { "amount is empty" }
+        require(text.none { it.code < 0x20 || it.code == 0x7F }) { "invalid DOGE amount" }
+        val negative = text.startsWith("-")
+        val unsigned = if (negative) text.substring(1) else text
+        require(unsigned.isNotEmpty() && !unsigned.startsWith("+") && !unsigned.startsWith("-")) {
+            "invalid DOGE amount"
+        }
+        require(unsigned.matches(Regex("""[0-9]+(\.[0-9]{1,8})?"""))) { "invalid DOGE amount" }
+        val parts = unsigned.split('.')
+        require(parts.size <= 2) { "invalid DOGE amount" }
+        val whole = parts[0].toLongOrNull() ?: error("invalid DOGE amount")
+        val frac = if (parts.size == 2) parts[1].padEnd(8, '0') else "00000000"
+        val koinu = try {
+            Math.addExact(Math.multiplyExact(whole, KOINU_PER_DOGE), frac.toLong())
+        } catch (_: ArithmeticException) {
+            throw IllegalArgumentException("amount overflow")
+        }
+        require(koinu <= MAX_MONEY_KOINU) { "amount is outside the valid money range" }
+        return if (negative) -koinu else koinu
+    }
+
     fun formatDoge(koinu: Long): String {
         val sign = if (koinu < 0) "-" else ""
         val abs = if (koinu == Long.MIN_VALUE) Long.MAX_VALUE else kotlin.math.abs(koinu)

@@ -1,12 +1,12 @@
 package app.dogewallet.core
 
 /**
- * Foreground Home refresh cadence. The interval sits inside the 45–60s window,
- * and resume refreshes are skipped when a refresh already ran recently.
+ * Foreground Home refresh cadence. SoChain allows frequent polling, so Home
+ * refreshes every 15s and backs off up to 120s after HTTP 429.
  */
 object ForegroundRefresh {
-    const val INTERVAL_MS = 50_000L
-    const val MAX_INTERVAL_MS = 300_000L
+    const val INTERVAL_MS = 15_000L
+    const val MAX_INTERVAL_MS = 120_000L
     const val RESUME_THROTTLE_MS = 5_000L
 
     fun shouldRefreshOnResume(

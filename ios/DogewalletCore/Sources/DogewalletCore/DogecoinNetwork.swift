@@ -45,8 +45,8 @@ public enum DogecoinNetwork: String, Codable, CaseIterable, Sendable {
 
     public var defaultAPIBaseURL: String {
         switch self {
-        case .mainnet: return "https://api.blockcypher.com/v1/doge/main"
-        case .testnet: return "https://doge-electrs-testnet-demo.qed.me"
+        case .mainnet: return "https://sochain.com/api/v3"
+        case .testnet: return "https://sochain.com/api/v3"
         }
     }
 

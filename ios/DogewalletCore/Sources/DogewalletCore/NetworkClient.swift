@@ -147,9 +147,16 @@ public extension DogecoinNetworkClient {
 }
 
 public enum NetworkClientFactory {
-    public static func create(baseURL: String, transport: HTTPTransport = URLSessionTransport()) throws -> DogecoinNetworkClient {
+    public static func create(
+        baseURL: String,
+        network: DogecoinNetwork = .mainnet,
+        transport: HTTPTransport = URLSessionTransport()
+    ) throws -> DogecoinNetworkClient {
         let trimmed = try ApiURL.requireHttps(baseURL)
-        if trimmed.lowercased().contains("blockcypher.com") || trimmed.contains("/v1/doge/") {
+        if ApiBackend.isSoChain(trimmed) {
+            return SoChainClient(baseURL: trimmed, network: network, transport: transport)
+        }
+        if ApiBackend.isBlockCypher(trimmed) {
             return BlockCypherClient(baseURL: trimmed, transport: transport)
         }
         return EsploraClient(baseURL: trimmed, transport: transport)
