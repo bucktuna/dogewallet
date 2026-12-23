@@ -19,10 +19,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.setFlags(
-            WindowManager.LayoutParams.FLAG_SECURE,
-            WindowManager.LayoutParams.FLAG_SECURE,
-        )
+        applySecureWindow()
         setContent {
             DogewalletTheme {
                 DogewalletRoot(
@@ -35,10 +32,25 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        applySecureWindow()
+    }
+
     override fun onStop() {
         super.onStop()
         if (!authenticating) {
             viewModel.lockIfNeeded()
+        }
+    }
+
+    private fun applySecureWindow() {
+        window.setFlags(
+            WindowManager.LayoutParams.FLAG_SECURE,
+            WindowManager.LayoutParams.FLAG_SECURE,
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            setRecentsScreenshotEnabled(false)
         }
     }
 

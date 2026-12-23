@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
+import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
@@ -54,11 +55,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -69,6 +72,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -396,7 +401,9 @@ private fun ReceiveDialog(state: WalletUiState, onDismiss: () -> Unit) {
         onDismissRequest = onDismiss,
         confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
         title = { Text("Receive") },
+        properties = SecureDialogProperties,
         text = {
+            EnforceSecureDialogWindow()
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -529,7 +536,9 @@ private fun SendDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } },
         title = { Text("Send") },
+        properties = SecureDialogProperties,
         text = {
+            EnforceSecureDialogWindow()
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (state.network.isTestnet) TestnetBadge()
                 OutlinedTextField(
@@ -585,8 +594,13 @@ private fun SendDialog(
     if (scanning) {
         Dialog(
             onDismissRequest = { scanning = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+            properties = DialogProperties(
+                securePolicy = SecureFlagPolicy.SecureOn,
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false,
+            ),
         ) {
+            EnforceSecureDialogWindow()
             Box(Modifier.fillMaxSize().background(Color.Black)) {
                 QrCamera(
                     onCode = { code ->
@@ -666,7 +680,9 @@ private fun SettingsDialog(
         onDismissRequest = { dismissSettings() },
         confirmButton = { TextButton(onClick = { dismissSettings() }) { Text("Done") } },
         title = { Text("Settings") },
+        properties = SecureDialogProperties,
         text = {
+            EnforceSecureDialogWindow()
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -739,7 +755,11 @@ private fun SettingsDialog(
             },
             dismissButton = { TextButton(onClick = { confirmWipe = false }) { Text("Cancel") } },
             title = { Text("Wipe wallet?") },
-            text = { Text("This deletes the wallet from this device.") },
+            properties = SecureDialogProperties,
+            text = {
+                EnforceSecureDialogWindow()
+                Text("This deletes the wallet from this device.")
+            },
         )
     }
 }
@@ -811,3 +831,16 @@ private fun TestnetBadge() {
 
 private fun shortTx(txid: String): String =
     if (txid.length <= 16) txid else "${txid.take(8)}…${txid.takeLast(8)}"
+
+private val SecureDialogProperties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)
+
+@Composable
+private fun EnforceSecureDialogWindow() {
+    val view = LocalView.current
+    SideEffect {
+        (view.parent as? DialogWindowProvider)?.window?.setFlags(
+            WindowManager.LayoutParams.FLAG_SECURE,
+            WindowManager.LayoutParams.FLAG_SECURE,
+        )
+    }
+}
