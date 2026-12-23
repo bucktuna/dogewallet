@@ -1,6 +1,20 @@
 # Buck's Dogewallet
 
-> **Alpha status:** Dogewallet is early v0.1 alpha software. Back up your 12-word recovery phrase before using it, and test on Testnet or with small amounts first. The default BlockCypher API is a public rate-limited tier; you can set a custom endpoint in Settings.
+> **Alpha status:** Dogewallet is early v0.1 alpha software. Back up your recovery phrase before using it, and test on Testnet or with small amounts first.
+
+## Install on Android (Easy)
+
+Download the signed Android app from one link. No computer or developer tools needed.
+
+**[Download Dogewallet for Android (dogewallet.apk)](https://github.com/bucktuna/dogewallet/releases/latest/download/dogewallet.apk)**
+
+You can also open [All Releases & SHA-256 Checksums](https://github.com/bucktuna/dogewallet/releases/latest).
+
+1. Tap the download link (or scan the QR code) on your Android phone to download `dogewallet.apk`.
+2. Tap the downloaded file in your notifications or Downloads app.
+3. If Android asks to allow installing apps from your browser, tap **Settings → Allow from this source**, go back, and tap **Install**.
+
+This is early alpha software. Keep your recovery phrase offline, and start with Testnet or a small amount of DOGE.
 
 The simplest Dogecoin wallet: native iOS and Android apps that create or import a 12-word wallet, show a DOGE balance, and send or receive with no extra clutter.
 
