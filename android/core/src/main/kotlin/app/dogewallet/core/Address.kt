@@ -27,7 +27,11 @@ object DogecoinAddress {
     }
 
     fun decode(address: String, expected: DogecoinNetwork? = null): DecodedAddress {
-        val payload = Base58.decodeCheck(address.trim())
+        require(address.length <= 128) { "address is too long" }
+        val trimmed = address.trim()
+        require(trimmed.isNotEmpty() && trimmed.length <= 128) { "address is too long" }
+        require(trimmed.none { it.code < 0x20 || it.code == 0x7F }) { "invalid address" }
+        val payload = Base58.decodeCheck(trimmed)
         require(payload.size == 21) { "address payload must be 21 bytes" }
         val version = payload[0].toInt() and 0xff
         val (network, type) = when (version) {
@@ -40,7 +44,7 @@ object DogecoinAddress {
         if (expected != null) {
             require(network == expected) { "address is for ${network.displayName}, not ${expected.displayName}" }
         }
-        return DecodedAddress(network, payload.copyOfRange(1, 21), address.trim(), type)
+        return DecodedAddress(network, payload.copyOfRange(1, 21), trimmed, type)
     }
 
     fun isValid(address: String, network: DogecoinNetwork): Boolean =
@@ -52,7 +56,9 @@ object DogecoinAddress {
         }
 
     fun parsePaymentUri(raw: String, network: DogecoinNetwork): Pair<String, Long?> {
-        var text = raw.replace("\uFEFF", "").replace("\r", "").replace("\n", "").trim()
+        require(raw.length <= 2048) { "payment request is too long" }
+        var text = raw.replace("\uFEFF", "").trim()
+        require(text.none { it.code < 0x20 || it.code == 0x7F }) { "invalid payment request" }
         val lower = text.lowercase()
         text = when {
             lower.startsWith("dogecoin:") -> text.substring("dogecoin:".length)
@@ -66,6 +72,7 @@ object DogecoinAddress {
         val address = text.substringBefore('?').trim().trimEnd('/')
         decode(address, network)
         var amount: Long? = null
+        var sawAmount = false
         val query = text.substringAfter('?', missingDelimiterValue = "")
         if (query.isNotEmpty()) {
             query.split('&').forEach { pair ->
@@ -75,8 +82,15 @@ object DogecoinAddress {
                 val required = key.startsWith("req-", ignoreCase = true)
                 val name = if (required) key.drop(4) else key
                 when {
-                    name.equals("amount", ignoreCase = true) && value.isNotBlank() -> {
-                        amount = Amount.parseDoge(value)
+                    name.equals("amount", ignoreCase = true) -> {
+                        require(!sawAmount) { "This payment request has more than one amount." }
+                        sawAmount = true
+                        require(value.isNotBlank()) { "This payment request has an invalid amount." }
+                        amount = try {
+                            Amount.parseDoge(value)
+                        } catch (_: Exception) {
+                            throw IllegalArgumentException("This payment request has an invalid amount.")
+                        }
                     }
                     name.equals("label", ignoreCase = true) || name.equals("message", ignoreCase = true) -> Unit
                     required -> error("unsupported payment parameter")

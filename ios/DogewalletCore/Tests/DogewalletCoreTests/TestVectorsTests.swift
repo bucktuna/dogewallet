@@ -110,7 +110,7 @@ final class TestVectorsTests: XCTestCase {
     }
 
     func testCoinSelectionDiscardsDustChange() throws {
-        let feeNoChange = Amount.estimateFee(inputCount: 1, outputCount: 1)
+        let feeNoChange = try Amount.estimateFee(inputCount: 1, outputCount: 1)
         let amount: Int64 = 1_000_000_000
         let value = amount + feeNoChange + 500_000
         let plan = try CoinSelection.plan(

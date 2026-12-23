@@ -1,33 +1,66 @@
 package app.dogewallet
 
 import android.content.Context
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
+import android.util.Base64
 import app.dogewallet.core.DogecoinNetwork
+import app.dogewallet.core.network.ApiUrl
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+
+sealed class MnemonicLoad {
+    data object Missing : MnemonicLoad()
+    data class Present(val mnemonic: String) : MnemonicLoad()
+    data object Corrupted : MnemonicLoad()
+}
 
 class SecureWalletStore(context: Context) {
-    private val masterKey = MasterKey.Builder(context)
-        .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-        .build()
-
-    private val prefs = EncryptedSharedPreferences.create(
-        context,
-        "dogewallet.secure",
-        masterKey,
-        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-    )
-
+    private val prefs = context.getSharedPreferences("dogewallet.secure", Context.MODE_PRIVATE)
     private val settings = context.getSharedPreferences("dogewallet.settings", Context.MODE_PRIVATE)
 
     fun saveMnemonic(mnemonic: String) {
-        prefs.edit().putString(KEY_MNEMONIC, mnemonic).apply()
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        val iv = cipher.iv
+        require(iv.size == IV_BYTES) { "Wallet encryption IV is invalid." }
+        val ciphertext = cipher.doFinal(mnemonic.toByteArray(Charsets.UTF_8))
+        val packed = iv + ciphertext
+        val encoded = Base64.encodeToString(packed, Base64.NO_WRAP)
+        if (!prefs.edit().putString(KEY_MNEMONIC, encoded).commit()) {
+            error("Could not save the wallet.")
+        }
     }
 
-    fun loadMnemonic(): String? = prefs.getString(KEY_MNEMONIC, null)
+    fun loadMnemonic(): String? = when (val status = mnemonicStatus()) {
+        is MnemonicLoad.Present -> status.mnemonic
+        MnemonicLoad.Missing, MnemonicLoad.Corrupted -> null
+    }
+
+    fun mnemonicStatus(): MnemonicLoad {
+        val encoded = prefs.getString(KEY_MNEMONIC, null)
+        if (encoded.isNullOrBlank()) return MnemonicLoad.Missing
+        return try {
+            val mnemonic = decrypt(encoded)
+            if (mnemonic.isBlank()) MnemonicLoad.Corrupted else MnemonicLoad.Present(mnemonic)
+        } catch (_: Exception) {
+            MnemonicLoad.Corrupted
+        }
+    }
 
     fun clearMnemonic() {
-        prefs.edit().remove(KEY_MNEMONIC).apply()
+        if (!prefs.edit().remove(KEY_MNEMONIC).commit()) {
+            error("Could not wipe the wallet.")
+        }
+        runCatching {
+            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            if (keyStore.containsAlias(KEY_ALIAS)) {
+                keyStore.deleteEntry(KEY_ALIAS)
+            }
+        }
     }
 
     fun network(): DogecoinNetwork =
@@ -37,18 +70,63 @@ class SecureWalletStore(context: Context) {
         settings.edit().putString(KEY_NETWORK, if (network.isTestnet) "testnet" else "mainnet").apply()
     }
 
-    fun apiBaseUrl(network: DogecoinNetwork): String =
-        settings.getString(apiKey(network), null)?.takeIf { it.isNotBlank() } ?: network.defaultApiBaseUrl
+    fun apiBaseUrl(network: DogecoinNetwork): String {
+        val stored = settings.getString(apiKey(network), null)?.takeIf { it.isNotBlank() }
+        return if (stored == null) {
+            network.defaultApiBaseUrl
+        } else {
+            runCatching { ApiUrl.requireHttps(stored) }.getOrDefault(network.defaultApiBaseUrl)
+        }
+    }
 
     fun setApiBaseUrl(network: DogecoinNetwork, url: String) {
         val value = url.trim().ifBlank { network.defaultApiBaseUrl }
-        settings.edit().putString(apiKey(network), value).apply()
+        val validated = ApiUrl.requireHttps(value)
+        if (!settings.edit().putString(apiKey(network), validated).commit()) {
+            error("Could not save the API URL.")
+        }
+    }
+
+    private fun decrypt(encoded: String): String {
+        val packed = Base64.decode(encoded, Base64.NO_WRAP)
+        require(packed.size > IV_BYTES) { "Wallet ciphertext is invalid." }
+        val iv = packed.copyOfRange(0, IV_BYTES)
+        val ciphertext = packed.copyOfRange(IV_BYTES, packed.size)
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
+        return cipher.doFinal(ciphertext).toString(Charsets.UTF_8)
+    }
+
+    private fun getOrCreateKey(): SecretKey {
+        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+        generator.init(
+            KeyGenParameterSpec.Builder(
+                KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .setRandomizedEncryptionRequired(true)
+                .build(),
+        )
+        return generator.generateKey()
     }
 
     private fun apiKey(network: DogecoinNetwork) = "api.${if (network.isTestnet) "testnet" else "mainnet"}"
 
     companion object {
+        const val CORRUPTION_MESSAGE =
+            "Wallet storage is corrupted or unreadable. Wipe this wallet and restore it from your recovery phrase."
+
         private const val KEY_MNEMONIC = "mnemonic"
         private const val KEY_NETWORK = "network"
+        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        private const val KEY_ALIAS = "dogewallet.mnemonic.aes"
+        private const val TRANSFORMATION = "AES/GCM/NoPadding"
+        private const val IV_BYTES = 12
+        private const val GCM_TAG_BITS = 128
     }
 }

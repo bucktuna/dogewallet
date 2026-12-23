@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreFoundation)
+import CoreFoundation
+#endif
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
@@ -27,30 +30,59 @@ public struct URLSessionTransport: HTTPTransport {
     public init() {}
 
     public func get(url: URL) async throws -> Data {
+        _ = try ApiURL.requireHttps(url.absoluteString)
         var request = URLRequest(url: url)
         request.setValue("BuckDogewallet/1.0", forHTTPHeaderField: "User-Agent")
         request.timeoutInterval = 20
-        let (data, response) = try await URLSession.shared.data(for: request)
-        try Self.check(response)
-        return data
+        return try await Self.fetch(request)
     }
 
     public func post(url: URL, body: Data, contentType: String) async throws -> Data {
+        _ = try ApiURL.requireHttps(url.absoluteString)
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.httpBody = body
         request.setValue(contentType, forHTTPHeaderField: "Content-Type")
         request.setValue("BuckDogewallet/1.0", forHTTPHeaderField: "User-Agent")
         request.timeoutInterval = 20
+        return try await Self.fetch(request)
+    }
+
+    private static func fetch(_ request: URLRequest) async throws -> Data {
+        #if canImport(FoundationNetworking)
         let (data, response) = try await URLSession.shared.data(for: request)
-        try Self.check(response)
+        try check(response)
+        try HTTPResponseLimit.requireBody(data)
         return data
+        #else
+        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        try check(response)
+        var data = Data()
+        if let http = response as? HTTPURLResponse, http.expectedContentLength > 0 {
+            data.reserveCapacity(min(Int(http.expectedContentLength), HTTPResponseLimit.maxBytes))
+        }
+        var chunk = Data()
+        chunk.reserveCapacity(8_192)
+        for try await byte in bytes {
+            chunk.append(byte)
+            if chunk.count == 8_192 {
+                try HTTPResponseLimit.append(chunk, onto: &data)
+                chunk.removeAll(keepingCapacity: true)
+            }
+        }
+        if !chunk.isEmpty {
+            try HTTPResponseLimit.append(chunk, onto: &data)
+        }
+        try HTTPResponseLimit.requireBody(data)
+        return data
+        #endif
     }
 
     private static func check(_ response: URLResponse) throws {
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw WalletError.network("Wallet API request failed.")
         }
+        try HTTPResponseLimit.requireContentLength(http.expectedContentLength)
     }
 }
 
@@ -58,12 +90,13 @@ public protocol DogecoinNetworkClient: Sendable {
     func getBalance(address: String) async throws -> WalletBalance
     func getUTXOs(address: String) async throws -> [UTXO]
     func getHistory(address: String) async throws -> [HistoryItem]
+    func getRawTransactionHex(txid: String) async throws -> String
     func broadcast(rawTxHex: String) async throws -> String
 }
 
 public enum NetworkClientFactory {
-    public static func create(baseURL: String, transport: HTTPTransport = URLSessionTransport()) -> DogecoinNetworkClient {
-        let trimmed = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    public static func create(baseURL: String, transport: HTTPTransport = URLSessionTransport()) throws -> DogecoinNetworkClient {
+        let trimmed = try ApiURL.requireHttps(baseURL)
         if trimmed.lowercased().contains("blockcypher.com") || trimmed.contains("/v1/doge/") {
             return BlockCypherClient(baseURL: trimmed, transport: transport)
         }
@@ -77,53 +110,121 @@ public struct BlockCypherClient: DogecoinNetworkClient {
 
     public func getBalance(address: String) async throws -> WalletBalance {
         let json = try await jsonObject(transport.get(url: url("/addrs/\(address)/balance")))
-        return WalletBalance(
-            confirmedKoinu: int64(json["balance"]),
-            unconfirmedKoinu: int64(json["unconfirmed_balance"])
-        )
+        let confirmed = try strictInt64(json["balance"], field: "balance")
+        let unconfirmed = try strictInt64(json["unconfirmed_balance"], field: "unconfirmed_balance")
+        try Amount.requireMoneyRange(confirmed)
+        return WalletBalance(confirmedKoinu: confirmed, unconfirmedKoinu: unconfirmed)
     }
 
     public func getUTXOs(address: String) async throws -> [UTXO] {
-        let json = try await jsonObject(transport.get(url: url("/addrs/\(address)?unspentOnly=true&limit=2000&includeScript=true")))
-        let refs = json["txrefs"] as? [[String: Any]] ?? []
-        return refs.compactMap { ref in
-            if (ref["spent"] as? Bool) == true { return nil }
-            guard let txid = ref["tx_hash"] as? String else { return nil }
-            return UTXO(
-                txid: txid,
-                vout: int(ref["tx_output_n"]),
-                valueKoinu: int64(ref["value"]),
-                scriptPubKeyHex: ref["script"] as? String
+        var utxos: [UTXO] = []
+        var before: Int?
+        var previousLowest: Int?
+        var pagesFetched = 0
+        while pagesFetched < BlockCypherPaging.maxPages {
+            var path = "/addrs/\(address)?unspentOnly=true&limit=2000&includeScript=true"
+            if let before {
+                path += "&before=\(before)"
+            }
+            let json = try await jsonObject(transport.get(url: url(path)))
+            pagesFetched += 1
+            let refs = json["txrefs"] as? [[String: Any]] ?? []
+            for ref in refs {
+                if (ref["spent"] as? Bool) == true { continue }
+                if ref["confirmations"] != nil, try strictInt(ref["confirmations"], field: "confirmations") <= 0 {
+                    continue
+                }
+                guard let txid = ref["tx_hash"] as? String else {
+                    throw WalletError.network("UTXO txid is missing.")
+                }
+                let utxo = UTXO(
+                    txid: txid,
+                    vout: try strictInt(ref["tx_output_n"], field: "tx_output_n"),
+                    valueKoinu: try strictInt64(ref["value"], field: "value"),
+                    scriptPubKeyHex: ref["script"] as? String
+                )
+                try CoinSelection.validateUtxo(utxo)
+                utxos.append(utxo)
+            }
+            let lowest = try BlockCypherPaging.lowestBlockHeight(in: refs)
+            let next = BlockCypherPaging.nextBefore(
+                hasMore: json["hasMore"] as? Bool == true,
+                pagesFetched: pagesFetched,
+                lowestBlockHeight: lowest,
+                previousLowest: previousLowest
             )
+            guard let next else { break }
+            previousLowest = lowest
+            before = next
         }
+        return ExplorerUTXO.dedupe(utxos)
     }
 
     public func getHistory(address: String) async throws -> [HistoryItem] {
-        let json = try await jsonObject(transport.get(url: url("/addrs/\(address)?limit=50")))
-        var items: [HistoryItem] = []
-        func consume(_ refs: [[String: Any]], unconfirmed: Bool) {
-            for ref in refs {
-                guard let txid = ref["tx_hash"] as? String else { continue }
-                let incoming = int(ref["tx_input_n"], default: -1) < 0
-                let value = int64(ref["value"])
-                var ts: Int64?
-                if let confirmed = ref["confirmed"] as? String {
-                    ts = ISO8601DateFormatter().date(from: confirmed).map { Int64($0.timeIntervalSince1970) }
-                }
-                items.append(
-                    HistoryItem(
-                        txid: txid,
-                        amountKoinu: incoming ? value : -value,
-                        confirmations: unconfirmed ? 0 : int(ref["confirmations"]),
-                        timestampEpochSeconds: ts,
-                        incoming: incoming
-                    )
-                )
+        var unconfirmed: [HistoryItem] = []
+        var confirmed: [HistoryItem] = []
+        var before: Int?
+        var previousLowest: Int?
+        var pagesFetched = 0
+        while pagesFetched < BlockCypherPaging.maxPages {
+            var path = "/addrs/\(address)?limit=50"
+            if let before {
+                path += "&before=\(before)"
             }
+            let json = try await jsonObject(transport.get(url: url(path)))
+            pagesFetched += 1
+            if pagesFetched == 1 {
+                unconfirmed.append(contentsOf: try historyItems(json["unconfirmed_txrefs"] as? [[String: Any]] ?? [], unconfirmed: true))
+            }
+            let refs = json["txrefs"] as? [[String: Any]] ?? []
+            confirmed.append(contentsOf: try historyItems(refs, unconfirmed: false))
+            let lowest = try BlockCypherPaging.lowestBlockHeight(in: refs)
+            let next = BlockCypherPaging.nextBefore(
+                hasMore: json["hasMore"] as? Bool == true,
+                pagesFetched: pagesFetched,
+                lowestBlockHeight: lowest,
+                previousLowest: previousLowest
+            )
+            guard let next else { break }
+            previousLowest = lowest
+            before = next
         }
-        consume(json["unconfirmed_txrefs"] as? [[String: Any]] ?? [], unconfirmed: true)
-        consume(json["txrefs"] as? [[String: Any]] ?? [], unconfirmed: false)
+        return ExplorerHistory.merge(unconfirmed: unconfirmed, confirmed: confirmed)
+    }
+
+    private func historyItems(_ refs: [[String: Any]], unconfirmed: Bool) throws -> [HistoryItem] {
+        var items: [HistoryItem] = []
+        for ref in refs {
+            guard let txid = ref["tx_hash"] as? String else { continue }
+            let inputN = ref["tx_input_n"] == nil ? -1 : try strictInt(ref["tx_input_n"], field: "tx_input_n")
+            let incoming = inputN < 0
+            let value = try strictInt64(ref["value"], field: "value")
+            try Amount.requireMoneyRange(value)
+            var ts: Int64?
+            if let confirmed = ref["confirmed"] as? String {
+                ts = ISO8601DateFormatter().date(from: confirmed).map { Int64($0.timeIntervalSince1970) }
+            }
+            items.append(
+                HistoryItem(
+                    txid: txid,
+                    amountKoinu: incoming ? value : try Amount.subtract(0, value),
+                    confirmations: unconfirmed ? 0 : try strictInt(ref["confirmations"], field: "confirmations"),
+                    timestampEpochSeconds: ts,
+                    incoming: incoming
+                )
+            )
+        }
         return items
+    }
+
+    public func getRawTransactionHex(txid: String) async throws -> String {
+        let json = try await jsonObject(transport.get(url: url("/txs/\(txid)?includeHex=true")))
+        guard let hex = json["hex"] as? String else {
+            throw WalletError.network("Previous transaction hex is missing.")
+        }
+        let trimmed = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw WalletError.network("Previous transaction hex is missing.") }
+        return trimmed
     }
 
     public func broadcast(rawTxHex: String) async throws -> String {
@@ -136,8 +237,12 @@ public struct BlockCypherClient: DogecoinNetworkClient {
         throw WalletError.network("Broadcast response missing txid.")
     }
 
-    private func url(_ path: String) -> URL {
-        URL(string: baseURL + path)!
+    private func url(_ path: String) throws -> URL {
+        let combined = try ApiURL.requireHttps(baseURL + path)
+        guard let url = URL(string: combined) else {
+            throw WalletError.network("Invalid API URL.")
+        }
+        return url
     }
 }
 
@@ -149,26 +254,52 @@ public struct EsploraClient: DogecoinNetworkClient {
         let json = try await jsonObject(transport.get(url: url("/address/\(address)")))
         let chain = json["chain_stats"] as? [String: Any] ?? [:]
         let mempool = json["mempool_stats"] as? [String: Any] ?? [:]
-        let confirmed = int64(chain["funded_txo_sum"]) - int64(chain["spent_txo_sum"])
-        let unconfirmed = int64(mempool["funded_txo_sum"]) - int64(mempool["spent_txo_sum"])
+        let confirmed = try Amount.subtract(
+            try strictInt64(chain["funded_txo_sum"], field: "funded_txo_sum"),
+            try strictInt64(chain["spent_txo_sum"], field: "spent_txo_sum")
+        )
+        let unconfirmed = try Amount.subtract(
+            try strictInt64(mempool["funded_txo_sum"], field: "funded_txo_sum"),
+            try strictInt64(mempool["spent_txo_sum"], field: "spent_txo_sum")
+        )
         return WalletBalance(confirmedKoinu: confirmed, unconfirmedKoinu: unconfirmed)
     }
 
     public func getUTXOs(address: String) async throws -> [UTXO] {
         let data = try await transport.get(url: url("/address/\(address)/utxo"))
-        let array = (try JSONSerialization.jsonObject(with: data) as? [[String: Any]]) ?? []
-        return array.compactMap { item in
-            guard let txid = item["txid"] as? String else { return nil }
-            return UTXO(txid: txid, vout: int(item["vout"]), valueKoinu: int64(item["value"]))
+        guard let array = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            throw WalletError.network("Unexpected API response.")
         }
+        var utxos: [UTXO] = []
+        for item in array {
+            guard let txid = item["txid"] as? String else {
+                throw WalletError.network("UTXO txid is missing.")
+            }
+            let utxo = UTXO(
+                txid: txid,
+                vout: try strictInt(item["vout"], field: "vout"),
+                valueKoinu: try strictInt64(item["value"], field: "value")
+            )
+            try CoinSelection.validateUtxo(utxo)
+            guard ExplorerUTXO.isConfirmedEsplora(item) else { continue }
+            utxos.append(utxo)
+        }
+        return ExplorerUTXO.dedupe(utxos)
     }
 
     public func getHistory(address: String) async throws -> [HistoryItem] {
-        let confirmed = try await txArray("/address/\(address)/txs")
-        let mempool = (try? await txArray("/address/\(address)/txs/mempool")) ?? []
-        return (mempool + confirmed).map { tx in
-            historyItem(tx, address: address)
-        }
+        let confirmedTxs = try await txArray("/address/\(address)/txs")
+        let mempoolTxs = (try? await txArray("/address/\(address)/txs/mempool")) ?? []
+        let mempool = try mempoolTxs.map { try historyItem($0, address: address) }
+        let confirmed = try confirmedTxs.map { try historyItem($0, address: address) }
+        return ExplorerHistory.merge(unconfirmed: mempool, confirmed: confirmed)
+    }
+
+    public func getRawTransactionHex(txid: String) async throws -> String {
+        let data = try await transport.get(url: url("/tx/\(txid)/hex"))
+        let hex = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !hex.isEmpty else { throw WalletError.network("Previous transaction hex is missing.") }
+        return hex
     }
 
     public func broadcast(rawTxHex: String) async throws -> String {
@@ -180,55 +311,87 @@ public struct EsploraClient: DogecoinNetworkClient {
 
     private func txArray(_ path: String) async throws -> [[String: Any]] {
         let data = try await transport.get(url: url(path))
-        return (try JSONSerialization.jsonObject(with: data) as? [[String: Any]]) ?? []
+        guard let array = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            throw WalletError.network("Unexpected API response.")
+        }
+        return array
     }
 
-    private func historyItem(_ tx: [String: Any], address: String) -> HistoryItem {
+    private func historyItem(_ tx: [String: Any], address: String) throws -> HistoryItem {
         let txid = tx["txid"] as? String ?? ""
         var delta: Int64 = 0
         for vin in tx["vin"] as? [[String: Any]] ?? [] {
             if let prev = vin["prevout"] as? [String: Any], prev["scriptpubkey_address"] as? String == address {
-                delta -= int64(prev["value"])
+                let value = try strictInt64(prev["value"], field: "value")
+                try Amount.requireMoneyRange(value)
+                delta = try Amount.subtract(delta, value)
             }
         }
         for vout in tx["vout"] as? [[String: Any]] ?? [] {
             if vout["scriptpubkey_address"] as? String == address {
-                delta += int64(vout["value"])
+                let value = try strictInt64(vout["value"], field: "value")
+                try Amount.requireMoneyRange(value)
+                delta = try Amount.add(delta, value)
             }
         }
         let status = tx["status"] as? [String: Any] ?? [:]
         let confirmed = status["confirmed"] as? Bool ?? false
+        var timestamp: Int64?
+        if let blockTime = status["block_time"] {
+            timestamp = try strictInt64(blockTime, field: "block_time")
+        }
         return HistoryItem(
             txid: txid,
             amountKoinu: delta,
             confirmations: confirmed ? 1 : 0,
-            timestampEpochSeconds: status["block_time"].map { int64($0) },
+            timestampEpochSeconds: timestamp,
             incoming: delta >= 0
         )
     }
 
-    private func url(_ path: String) -> URL {
-        URL(string: baseURL + path)!
+    private func url(_ path: String) throws -> URL {
+        let combined = try ApiURL.requireHttps(baseURL + path)
+        guard let url = URL(string: combined) else {
+            throw WalletError.network("Invalid API URL.")
+        }
+        return url
     }
 }
 
-private func jsonObject(_ data: Data) throws -> [String: Any] {
+func jsonObject(_ data: Data) throws -> [String: Any] {
     guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
         throw WalletError.network("Unexpected API response.")
     }
     return json
 }
 
-private func int64(_ value: Any?) -> Int64 {
-    if let n = value as? Int64 { return n }
-    if let n = value as? Int { return Int64(n) }
-    if let n = value as? NSNumber { return n.int64Value }
-    if let s = value as? String, let n = Int64(s) { return n }
-    return 0
+func strictInt64(_ value: Any?, field: String) throws -> Int64 {
+    guard let value else {
+        throw WalletError.network("Missing integer field \(field).")
+    }
+    guard let number = value as? NSNumber else {
+        throw WalletError.network("Expected an integer for \(field).")
+    }
+    #if canImport(CoreFoundation)
+    if CFGetTypeID(number) == CFBooleanGetTypeID() {
+        throw WalletError.network("Boolean is not a valid integer for \(field).")
+    }
+    #endif
+    let type = String(cString: number.objCType)
+    if type == "d" || type == "f" {
+        throw WalletError.network("Floating-point value is not a valid integer for \(field).")
+    }
+    let intValue = number.int64Value
+    if number.compare(NSNumber(value: intValue)) != .orderedSame {
+        throw WalletError.network("Integer \(field) is out of range.")
+    }
+    return intValue
 }
 
-private func int(_ value: Any?, default defaultValue: Int = 0) -> Int {
-    if let n = value as? Int { return n }
-    if let n = value as? NSNumber { return n.intValue }
-    return defaultValue
+func strictInt(_ value: Any?, field: String) throws -> Int {
+    let int64 = try strictInt64(value, field: field)
+    guard let intValue = Int(exactly: int64) else {
+        throw WalletError.network("Integer \(field) is out of range.")
+    }
+    return intValue
 }

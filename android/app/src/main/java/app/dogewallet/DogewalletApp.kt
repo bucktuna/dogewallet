@@ -14,6 +14,7 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,7 +40,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -47,6 +47,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,24 +61,38 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.dogewallet.core.Amount
+import app.dogewallet.core.BackupQuiz
 import app.dogewallet.core.DogecoinAddress
 import app.dogewallet.core.DogecoinNetwork
+import app.dogewallet.core.RevealSession
+import app.dogewallet.core.RevealSessionMachine
 import app.dogewallet.core.SendPreview
 import java.util.concurrent.Executors
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private val Paper = Color(0xFFF8F4EC)
 private val Ink = Color(0xFF1A1612)
 private val Muted = Color(0xFF7A7268)
+
+private object PrivacyNotice {
+    const val SINGLE_ADDRESS =
+        "Dogewallet currently uses a single static address for receives and change. Anyone you share this address with, and the configured explorer API, can see this wallet's full balance, transaction history, and request IP. Treat it like a small spending wallet and avoid storing large balances here."
+}
 private val Gold = Color(0xFFC2A633)
 private val Card = Color.White
 private val Danger = Color(0xFFB42318)
@@ -91,14 +106,63 @@ fun DogewalletTheme(content: @Composable () -> Unit) {
 @Composable
 fun DogewalletRoot(
     viewModel: WalletViewModel,
-    authenticate: (onSuccess: () -> Unit) -> Unit,
+    authenticate: (title: String, subtitle: String, onSuccess: () -> Unit, onFailure: (String) -> Unit) -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     Box(Modifier.fillMaxSize().background(Paper)) {
-        if (state.hasWallet) {
-            HomeScreen(state, viewModel, authenticate)
-        } else {
-            OnboardingScreen(state, viewModel)
+        when {
+            state.hasWallet && state.locked -> LockScreen(state, viewModel, authenticate)
+            state.hasWallet -> HomeScreen(state, viewModel, authenticate)
+            else -> OnboardingScreen(state, viewModel)
+        }
+    }
+}
+
+@Composable
+private fun LockScreen(
+    state: WalletUiState,
+    viewModel: WalletViewModel,
+    authenticate: (title: String, subtitle: String, onSuccess: () -> Unit, onFailure: (String) -> Unit) -> Unit,
+) {
+    fun promptUnlock() {
+        authenticate(
+            "Unlock Dogewallet",
+            "Confirm it is you before opening this wallet.",
+            { viewModel.unlockAfterAuth() },
+            { message -> viewModel.noteAuthFailure(message) },
+        )
+    }
+    LaunchedEffect(Unit) { promptUnlock() }
+    Column(
+        Modifier.fillMaxSize().padding(28.dp),
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Spacer(Modifier.height(24.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Dogewallet", fontSize = 36.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+            Text("Unlock to view this wallet.", color = Muted)
+            state.error?.let { Text(it, color = Danger) }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Button(
+                onClick = { promptUnlock() },
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = Ink),
+            ) { Text("Unlock Dogewallet") }
+            if (state.storageCorrupted) {
+                Button(
+                    onClick = {
+                        authenticate(
+                            "Wipe corrupted wallet",
+                            "Confirm it is you before wiping the unreadable wallet store.",
+                            { viewModel.wipeCorruptedStore() },
+                            { message -> viewModel.noteAuthFailure(message) },
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = Danger),
+                ) { Text("Wipe and restore from recovery phrase") }
+            }
         }
     }
 }
@@ -107,7 +171,10 @@ fun DogewalletRoot(
 private fun OnboardingScreen(state: WalletUiState, viewModel: WalletViewModel) {
     var importing by remember { mutableStateOf(false) }
     var phrase by remember { mutableStateOf("") }
-    var saved by remember { mutableStateOf(false) }
+    var verifyingBackup by remember { mutableStateOf(false) }
+    var quizPositions by remember { mutableStateOf(emptyList<Int>()) }
+    var quizAnswers by remember { mutableStateOf(listOf("", "", "")) }
+    var quizError by remember { mutableStateOf<String?>(null) }
     val pending = state.pendingMnemonic
 
     Column(
@@ -116,8 +183,60 @@ private fun OnboardingScreen(state: WalletUiState, viewModel: WalletViewModel) {
     ) {
         Spacer(Modifier.height(24.dp))
         when {
+            pending != null && verifyingBackup -> {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    Text("Verify backup", fontSize = 26.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+                    Text("Enter the requested words from your recovery phrase.", color = Muted)
+                    quizPositions.forEachIndexed { index, position ->
+                        OutlinedTextField(
+                            value = quizAnswers.getOrElse(index) { "" },
+                            onValueChange = { value ->
+                                quizAnswers = quizAnswers.toMutableList().also { answers ->
+                                    if (index in answers.indices) answers[index] = value
+                                }
+                                quizError = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Word #$position") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.None,
+                                autoCorrectEnabled = false,
+                                keyboardType = KeyboardType.Password,
+                            ),
+                            visualTransformation = VisualTransformation.None,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            verifyingBackup = false
+                            quizAnswers = listOf("", "", "")
+                            quizError = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Back to words", color = Ink) }
+                    Button(
+                        onClick = {
+                            if (BackupQuiz.verify(pending, quizPositions, quizAnswers)) {
+                                viewModel.confirmCreate()
+                            } else {
+                                quizError = "Those words do not match your recovery phrase."
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = Ink),
+                    ) { Text("Verify") }
+                    quizError?.let { Text(it, color = Danger) }
+                }
+            }
             pending != null -> {
-                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
                     Text("Write these 12 words down", fontSize = 26.sp, fontWeight = FontWeight.SemiBold, color = Ink)
                     Text("Anyone with this phrase can spend your Dogecoin. Store it offline.", color = Muted)
                     pending.split(" ").chunked(2).forEachIndexed { row, words ->
@@ -132,13 +251,13 @@ private fun OnboardingScreen(state: WalletUiState, viewModel: WalletViewModel) {
                             }
                         }
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Switch(checked = saved, onCheckedChange = { saved = it })
-                        Text("I saved my recovery phrase", modifier = Modifier.padding(start = 8.dp), color = Ink)
-                    }
                     Button(
-                        onClick = { viewModel.confirmCreate() },
-                        enabled = saved,
+                        onClick = {
+                            quizPositions = BackupQuiz.positions()
+                            quizAnswers = listOf("", "", "")
+                            quizError = null
+                            verifyingBackup = true
+                        },
                         modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.buttonColors(containerColor = Ink),
                     ) { Text("Continue") }
@@ -151,7 +270,13 @@ private fun OnboardingScreen(state: WalletUiState, viewModel: WalletViewModel) {
                         value = phrase,
                         onValueChange = { phrase = it },
                         modifier = Modifier.fillMaxWidth().height(140.dp),
-                        placeholder = { Text("12-word recovery phrase") },
+                        placeholder = { Text("12–24 word recovery phrase") },
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.None,
+                            autoCorrectEnabled = false,
+                            keyboardType = KeyboardType.Password,
+                        ),
+                        visualTransformation = VisualTransformation.None,
                     )
                     Button(
                         onClick = { viewModel.importMnemonic(phrase) },
@@ -187,7 +312,7 @@ private fun OnboardingScreen(state: WalletUiState, viewModel: WalletViewModel) {
 private fun HomeScreen(
     state: WalletUiState,
     viewModel: WalletViewModel,
-    authenticate: (onSuccess: () -> Unit) -> Unit,
+    authenticate: (title: String, subtitle: String, onSuccess: () -> Unit, onFailure: (String) -> Unit) -> Unit,
 ) {
     var showReceive by remember { mutableStateOf(false) }
     var showSend by remember { mutableStateOf(false) }
@@ -258,7 +383,7 @@ private fun HomeScreen(
     }
 
     if (showReceive) ReceiveDialog(state) { showReceive = false }
-    if (showSend) SendDialog(state, viewModel) { showSend = false }
+    if (showSend) SendDialog(state, viewModel, authenticate) { showSend = false }
     if (showSettings) SettingsDialog(state, viewModel, authenticate) { showSettings = false }
 }
 
@@ -272,7 +397,11 @@ private fun ReceiveDialog(state: WalletUiState, onDismiss: () -> Unit) {
         confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
         title = { Text("Receive") },
         text = {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 if (state.network.isTestnet) TestnetBadge()
                 Image(bitmap.asImageBitmap(), contentDescription = "Receive QR", modifier = Modifier.size(220.dp))
                 Text(state.address, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
@@ -281,13 +410,23 @@ private fun ReceiveDialog(state: WalletUiState, onDismiss: () -> Unit) {
                     clipboard.setPrimaryClip(ClipData.newPlainText("Dogecoin address", state.address))
                     copied = true
                 }) { Text(if (copied) "Copied" else "Copy address") }
+                Text(
+                    PrivacyNotice.SINGLE_ADDRESS,
+                    color = Muted,
+                    fontSize = 12.sp,
+                )
             }
         },
     )
 }
 
 @Composable
-private fun SendDialog(state: WalletUiState, viewModel: WalletViewModel, onDismiss: () -> Unit) {
+private fun SendDialog(
+    state: WalletUiState,
+    viewModel: WalletViewModel,
+    authenticate: (title: String, subtitle: String, onSuccess: () -> Unit, onFailure: (String) -> Unit) -> Unit,
+    onDismiss: () -> Unit,
+) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var recipient by remember { mutableStateOf("") }
@@ -298,6 +437,19 @@ private fun SendDialog(state: WalletUiState, viewModel: WalletViewModel, onDismi
     var error by remember { mutableStateOf<String?>(null) }
     var scanning by remember { mutableStateOf(false) }
     var scanError by remember { mutableStateOf<String?>(null) }
+    var sendBusy by remember { mutableStateOf(false) }
+    val sendInFlight = sendBusy || state.isPreparingSend || state.isSending
+    LaunchedEffect(state.sendDraftEpoch, state.network) {
+        recipient = ""
+        amount = ""
+        sendMax = false
+        preview = null
+        txid = null
+        error = null
+        scanning = false
+        scanError = null
+        sendBusy = false
+    }
     val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
             scanError = null
@@ -319,8 +471,9 @@ private fun SendDialog(state: WalletUiState, viewModel: WalletViewModel, onDismi
             error = null
             scanError = null
             true
-        } catch (_: Exception) {
-            error = "That is not a valid Dogecoin address for ${state.network.displayName}."
+        } catch (caught: Exception) {
+            error = caught.message?.takeIf { it.isNotBlank() }
+                ?: "That is not a valid Dogecoin address for ${state.network.displayName}."
             false
         }
     }
@@ -328,25 +481,51 @@ private fun SendDialog(state: WalletUiState, viewModel: WalletViewModel, onDismi
     AlertDialog(
         onDismissRequest = onDismiss,
         confirmButton = {
-            TextButton(onClick = {
-                if (txid != null) {
-                    onDismiss()
-                    return@TextButton
-                }
-                scope.launch {
-                    try {
-                        val current = preview
-                        if (current == null) {
-                            preview = viewModel.previewSend(recipient, amount, sendMax)
-                        } else {
-                            txid = viewModel.confirmSend(current).txid
-                        }
-                        error = null
-                    } catch (e: Exception) {
-                        error = e.message ?: "Could not send."
+            TextButton(
+                enabled = txid != null || !sendInFlight,
+                onClick = {
+                    if (txid != null) {
+                        onDismiss()
+                        return@TextButton
                     }
-                }
-            }) { Text(if (txid != null) "Done" else if (preview == null) "Review" else "Confirm send") }
+                    if (sendBusy || state.isPreparingSend || state.isSending) return@TextButton
+                    sendBusy = true
+                    scope.launch {
+                        try {
+                            val current = preview
+                            if (current == null) {
+                                preview = viewModel.previewSend(recipient, amount, sendMax)
+                                error = null
+                                sendBusy = false
+                            } else {
+                                authenticate(
+                                    "Confirm send",
+                                    "Confirm it is you before Dogewallet signs this transaction.",
+                                    {
+                                        scope.launch {
+                                            try {
+                                                txid = viewModel.confirmSend(current).txid
+                                                error = null
+                                            } catch (e: Exception) {
+                                                error = e.message ?: "Could not send."
+                                            } finally {
+                                                sendBusy = false
+                                            }
+                                        }
+                                    },
+                                    { message ->
+                                        error = message
+                                        sendBusy = false
+                                    },
+                                )
+                            }
+                        } catch (e: Exception) {
+                            error = e.message ?: "Could not send."
+                            sendBusy = false
+                        }
+                    }
+                },
+            ) { Text(if (txid != null) "Done" else if (preview == null) "Review" else "Confirm send") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } },
         title = { Text("Send") },
@@ -384,9 +563,18 @@ private fun SendDialog(state: WalletUiState, viewModel: WalletViewModel, onDismi
                 )
                 TextButton(onClick = { sendMax = true; amount = ""; preview = null }) { Text("Max") }
                 preview?.let {
+                    Text("Recipient", color = Muted, fontSize = 12.sp)
+                    Text(it.recipient, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
                     Text("Amount  ${Amount.formatDoge(it.amountKoinu)} DOGE")
                     Text("Network fee  ${Amount.formatDoge(it.feeKoinu)} DOGE")
                     if (it.changeKoinu > 0) Text("Change  ${Amount.formatDoge(it.changeKoinu)} DOGE")
+                    if (it.highFeeWarning) {
+                        Text(
+                            "High fee warning: this transaction pays ${Amount.formatDoge(it.feeKoinu)} DOGE in fees. Confirm only if you intend to pay this fee.",
+                            color = Danger,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                 }
                 txid?.let { Text(it, fontFamily = FontFamily.Monospace, fontSize = 12.sp) }
                 error?.let { Text(it, color = Danger) }
@@ -427,28 +615,103 @@ private fun SendDialog(state: WalletUiState, viewModel: WalletViewModel, onDismi
 private fun SettingsDialog(
     state: WalletUiState,
     viewModel: WalletViewModel,
-    authenticate: (onSuccess: () -> Unit) -> Unit,
+    authenticate: (title: String, subtitle: String, onSuccess: () -> Unit, onFailure: (String) -> Unit) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var api by remember(state.apiBaseUrl) { mutableStateOf(state.apiBaseUrl) }
     var confirmWipe by remember { mutableStateOf(false) }
+    var settingsError by remember { mutableStateOf<String?>(null) }
+    var revealSession by remember { mutableStateOf(RevealSession.hidden) }
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    fun clearReveal() {
+        revealSession = RevealSessionMachine.dismiss(revealSession)
+    }
+
+    fun dismissSettings() {
+        clearReveal()
+        onDismiss()
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                revealSession = RevealSessionMachine.backgroundOrLock(revealSession)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            revealSession = RevealSessionMachine.dismiss(revealSession)
+        }
+    }
+
+    LaunchedEffect(state.locked) {
+        if (state.locked) {
+            revealSession = RevealSessionMachine.backgroundOrLock(revealSession)
+        }
+    }
+
+    LaunchedEffect(revealSession.phrase, revealSession.expiresAtEpochMs) {
+        while (revealSession.phrase != null) {
+            nowMs = System.currentTimeMillis()
+            revealSession = RevealSessionMachine.tick(revealSession, nowMs)
+            if (revealSession.phrase == null) break
+            delay(1_000)
+        }
+    }
+
     AlertDialog(
-        onDismissRequest = onDismiss,
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+        onDismissRequest = { dismissSettings() },
+        confirmButton = { TextButton(onClick = { dismissSettings() }) { Text("Done") } },
         title = { Text("Settings") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 if (state.network.isTestnet) TestnetBadge()
+                Text(PrivacyNotice.SINGLE_ADDRESS, color = Muted, fontSize = 12.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { viewModel.setNetwork(DogecoinNetwork.MAINNET) }) { Text("Mainnet") }
                     OutlinedButton(onClick = { viewModel.setNetwork(DogecoinNetwork.TESTNET) }) { Text("Testnet") }
                 }
                 OutlinedTextField(api, { api = it }, label = { Text("API base URL") }, modifier = Modifier.fillMaxWidth())
-                TextButton(onClick = { viewModel.setApiBaseUrl(api) }) { Text("Save API URL") }
-                TextButton(onClick = { authenticate { viewModel.revealMnemonic() } }) { Text("Reveal recovery phrase") }
-                state.revealedMnemonic?.let {
-                    Text(it, fontFamily = FontFamily.Monospace)
-                    TextButton(onClick = { viewModel.hideMnemonic() }) { Text("Hide phrase") }
+                TextButton(onClick = {
+                    authenticate(
+                        "Save API URL",
+                        "Confirm it is you before changing the Dogewallet API URL.",
+                        {
+                            try {
+                                viewModel.setApiBaseUrl(api)
+                                settingsError = null
+                            } catch (e: Exception) {
+                                settingsError = e.message ?: "API URL must use https:// and include a host."
+                            }
+                        },
+                        { message -> settingsError = message },
+                    )
+                }) { Text("Save API URL") }
+                TextButton(onClick = {
+                    authenticate(
+                        "Reveal recovery phrase",
+                        "Confirm it is you before Dogewallet shows the phrase.",
+                        {
+                            val phrase = viewModel.revealMnemonic()
+                            if (phrase != null) {
+                                nowMs = System.currentTimeMillis()
+                                revealSession = RevealSessionMachine.reveal(phrase, nowMs)
+                            }
+                        },
+                        { message -> settingsError = message },
+                    )
+                }) { Text("Reveal recovery phrase") }
+                settingsError?.let { Text(it, color = Danger) }
+                revealSession.phrase?.let { phrase ->
+                    Text(phrase, fontFamily = FontFamily.Monospace)
+                    Text("Auto-hides in ${revealSession.remainingSeconds(nowMs)}s", color = Muted, fontSize = 12.sp)
+                    TextButton(onClick = { revealSession = RevealSessionMachine.hide(revealSession) }) { Text("Hide phrase") }
                 }
                 TextButton(onClick = { confirmWipe = true }) { Text("Wipe wallet", color = Danger) }
             }
@@ -459,9 +722,19 @@ private fun SettingsDialog(
             onDismissRequest = { confirmWipe = false },
             confirmButton = {
                 TextButton(onClick = {
-                    viewModel.wipe()
-                    confirmWipe = false
-                    onDismiss()
+                    authenticate(
+                        "Wipe wallet",
+                        "Confirm it is you before deleting this wallet.",
+                        {
+                            viewModel.wipe()
+                            confirmWipe = false
+                            dismissSettings()
+                        },
+                        { message ->
+                            settingsError = message
+                            confirmWipe = false
+                        },
+                    )
                 }) { Text("Wipe", color = Danger) }
             },
             dismissButton = { TextButton(onClick = { confirmWipe = false }) { Text("Cancel") } },

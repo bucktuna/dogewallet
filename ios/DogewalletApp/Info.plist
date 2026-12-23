@@ -25,7 +25,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Dogewallet uses the camera to scan a Dogecoin payment QR code.</string>
 	<key>NSFaceIDUsageDescription</key>
-	<string>Dogewallet uses Face ID to reveal your recovery phrase.</string>
+	<string>Dogewallet uses Face ID to unlock the wallet and confirm sensitive actions.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

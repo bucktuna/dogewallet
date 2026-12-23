@@ -31,8 +31,10 @@ Both apps share the same flows and the same money rules:
 
 Derivation:
 
-- Mainnet: `m/44'/3'/0'/0/0`
-- Testnet: `m/44'/1'/0'/0/0`
+- Mainnet default: `m/44'/3'/0'/0/0`
+- Testnet default: `m/44'/1'/0'/0/0`
+
+Core derivation also accepts BIP44 `change` (`0` external, `1` change) and a non-hardened `addressIndex`. The apps keep `0 / 0` as the default so the current single-address UX and BlockCypher rate limits stay unchanged.
 
 This wallet receives to legacy P2PKH addresses and can send to P2PKH or P2SH. Dogecoin has no SegWit in this wallet.
 
@@ -43,13 +45,20 @@ This wallet receives to legacy P2PKH addresses and can send to P2PKH or P2SH. Do
 
 Amounts are integer koinu everywhere (`1 DOGE = 100,000,000 koinu`). The wallet never uses floating-point arithmetic for balances, fees, or change.
 
+## Privacy
+
+Dogewallet currently uses a single static address for receives and change. Anyone you share this address with, and the configured explorer API, can see this wallet's full balance, transaction history, and request IP. Treat Dogewallet like a small spending wallet and avoid storing large balances here.
+
 ## Security model
 
 - The 12-word mnemonic is the only secret stored on device.
-- **iOS:** Keychain item with `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`.
+- **iOS:** Keychain item with `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`, plus user-presence access control when the device supports it.
 - **Android:** AES-256 key in the Android Keystore, mnemonic in EncryptedSharedPreferences.
-- Revealing the recovery phrase requires Face ID, Touch ID, fingerprint, or the device credential.
+- If a wallet exists, Dogewallet starts locked and asks for Face ID, Touch ID, fingerprint, PIN, pattern, or the device passcode before showing the address, balance, or history. The app locks again when it moves to the background.
+- Sending, changing the API URL, wiping the wallet, and revealing the recovery phrase each require a fresh biometric or device-credential check. If the device has no screen lock or biometric enrolled, Dogewallet shows an error and does not bypass the gate.
 - Transactions are built and signed locally with RFC6979 deterministic ECDSA, canonical low-S DER, and `SIGHASH_ALL`.
+- Before signing, the wallet fetches each selected previous transaction, checks that its hash matches the UTXO txid, and confirms the output value and P2PKH script. A mismatch fails closed.
+- Signed fees are capped at **100 DOGE**. The Send confirmation screen warns when a fee is at least **1 DOGE** or above **10 DOGE/kB**.
 - Wipe deletes the on-device secret. Restore is possible only from the written backup.
 - Android backup is disabled (`allowBackup=false`).
 
@@ -64,6 +73,8 @@ Dogecoin Core recommendations used here:
 - Hard dust: **0.001 DOGE** (`100,000` koinu). Sends below the soft dust limit are rejected.
 
 A spend is estimated as `10 + 148 × inputs + 34 × outputs` bytes. That estimate matches P2PKH outputs and slightly overestimates P2SH outputs, which is safe for relay. If leftover change would be below `0.01` DOGE, that leftover is added to the fee instead of creating a dust output.
+
+The wallet never signs a transaction whose fee is above `10_000_000_000` koinu (100 DOGE). Confirmation warns when the fee is at least `100_000_000` koinu (1 DOGE) or the fee rate is above `1_000_000_000` koinu/kB (10 DOGE/kB).
 
 ## API endpoints
 
@@ -157,4 +168,4 @@ The debug APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`.
 
 ## What this wallet does not do
 
-No DeFi, swaps, NFTs, tokens, multiple accounts, or cloud backup. One phrase, one address per network, send and receive.
+No DeFi, swaps, NFTs, tokens, multiple accounts, or cloud backup. One phrase, one default address per network, send and receive. The current apps reuse that static address for every receive and for change.

@@ -54,6 +54,7 @@ struct SendView: View {
                     Button("Max") {
                         sendMax = true
                         amount = ""
+                        preview = nil
                     }
                     .font(.subheadline.weight(.semibold))
                 }
@@ -63,10 +64,21 @@ struct SendView: View {
 
                 if let preview {
                     VStack(alignment: .leading, spacing: 8) {
+                        Text("Recipient")
+                            .font(.subheadline)
+                            .foregroundStyle(DogeTheme.muted)
+                        Text(preview.recipient)
+                            .font(.body.monospaced())
+                            .textSelection(.enabled)
                         summaryRow("Amount", "\(Amount.formatDoge(preview.amountKoinu)) DOGE")
                         summaryRow("Network fee", "\(Amount.formatDoge(preview.feeKoinu)) DOGE")
                         if preview.changeKoinu > 0 {
                             summaryRow("Change", "\(Amount.formatDoge(preview.changeKoinu)) DOGE")
+                        }
+                        if preview.highFeeWarning {
+                            Text("High fee warning: this transaction pays \(Amount.formatDoge(preview.feeKoinu)) DOGE in fees. Confirm only if you intend to pay this fee.")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(DogeTheme.danger)
                         }
                     }
                     .padding(16)
@@ -87,10 +99,12 @@ struct SendView: View {
                 Spacer()
                 if txid == nil {
                     Button(preview == nil ? "Review" : "Confirm send") {
+                        guard !busy, !model.isPreparingSend, !model.isSending else { return }
+                        busy = true
                         Task { await primaryAction() }
                     }
                     .buttonStyle(PrimaryButtonStyle())
-                    .disabled(busy)
+                    .disabled(busy || model.isPreparingSend || model.isSending)
                 } else {
                     Button("Done") { dismiss() }
                         .buttonStyle(PrimaryButtonStyle())
@@ -112,9 +126,27 @@ struct SendView: View {
                 .ignoresSafeArea()
             }
             .onChange(of: recipient) { _ in preview = nil }
-            .onChange(of: amount) { _ in
+            .onChange(of: amount) { newValue in
+                if !newValue.isEmpty {
+                    sendMax = false
+                }
+                preview = nil
+            }
+            .onChange(of: model.sendDraftEpoch) { _ in
+                recipient = ""
+                amount = ""
                 sendMax = false
                 preview = nil
+                txid = nil
+                error = nil
+            }
+            .onChange(of: model.network) { _ in
+                recipient = ""
+                amount = ""
+                sendMax = false
+                preview = nil
+                txid = nil
+                error = nil
             }
         }
     }
@@ -142,7 +174,6 @@ struct SendView: View {
     }
 
     private func primaryAction() async {
-        busy = true
         defer { busy = false }
         do {
             if let preview {

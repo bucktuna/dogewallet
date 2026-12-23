@@ -34,6 +34,10 @@ struct ReceiveView: View {
                     copied = true
                 }
                 .buttonStyle(PrimaryButtonStyle())
+                Text(PrivacyNotice.singleAddress)
+                    .font(.footnote)
+                    .foregroundStyle(DogeTheme.muted)
+                    .multilineTextAlignment(.center)
                 Spacer()
             }
             .padding(24)

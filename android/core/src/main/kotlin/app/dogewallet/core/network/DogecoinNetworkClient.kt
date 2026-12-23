@@ -6,7 +6,7 @@ data class WalletBalance(
     val confirmedKoinu: Long,
     val unconfirmedKoinu: Long,
 ) {
-    val totalKoinu: Long get() = confirmedKoinu + unconfirmedKoinu
+    val totalKoinu: Long get() = app.dogewallet.core.Amount.add(confirmedKoinu, unconfirmedKoinu)
 }
 
 data class HistoryItem(
@@ -26,6 +26,7 @@ interface DogecoinNetworkClient {
     fun getBalance(address: String): WalletBalance
     fun getUtxos(address: String): List<Utxo>
     fun getHistory(address: String): List<HistoryItem>
+    fun getRawTransactionHex(txid: String): String
     fun broadcast(rawTxHex: String): String
 }
 
@@ -36,7 +37,8 @@ class UrlConnectionTransport : HttpTransport {
         request(url, "POST", body, contentType)
 
     private fun request(url: String, method: String, body: String?, contentType: String?): String {
-        val connection = java.net.URI(url).toURL().openConnection() as java.net.HttpURLConnection
+        val validated = ApiUrl.requireHttps(url)
+        val connection = java.net.URI(validated).toURL().openConnection() as java.net.HttpURLConnection
         connection.requestMethod = method
         connection.connectTimeout = 20_000
         connection.readTimeout = 20_000
@@ -49,7 +51,10 @@ class UrlConnectionTransport : HttpTransport {
         }
         val code = connection.responseCode
         val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-        val text = stream?.bufferedReader()?.readText().orEmpty()
+        val bytes = stream?.use {
+            HttpResponseLimit.readBounded(it, connection.contentLengthLong)
+        } ?: ByteArray(0)
+        val text = bytes.toString(Charsets.UTF_8)
         if (code !in 200..299) {
             throw IllegalStateException("HTTP $code from wallet API")
         }
@@ -59,7 +64,7 @@ class UrlConnectionTransport : HttpTransport {
 
 object NetworkClientFactory {
     fun create(baseUrl: String, transport: HttpTransport = UrlConnectionTransport()): DogecoinNetworkClient {
-        val trimmed = baseUrl.trim().trimEnd('/')
+        val trimmed = ApiUrl.requireHttps(baseUrl)
         return if (trimmed.contains("blockcypher.com", ignoreCase = true) || trimmed.contains("/v1/doge/")) {
             BlockCypherClient(trimmed, transport)
         } else {

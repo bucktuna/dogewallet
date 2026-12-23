@@ -10,28 +10,41 @@ public enum Bip32 {
     private static let n = integer(fromHex: "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141")
 
     public static func masterKey(seed: Data) throws -> HDKey {
-        let I = Hashes.hmacSHA512(key: Data("Bitcoin seed".utf8), data: seed)
-        let key = I.prefix(32)
-        let chain = I.suffix(32)
-        let k = integer(from: Data(key))
-        guard k > BigUInt.zero, k < n else { throw WalletError.signingFailed }
-        return HDKey(privateKey: Data(key), chainCode: Data(chain))
+        var I = Hashes.hmacSHA512(key: Data("Bitcoin seed".utf8), data: seed)
+        defer { I.wipe() }
+        var key = Data(I.prefix(32))
+        var chain = Data(I.suffix(32))
+        let k = integer(from: key)
+        guard k > BigUInt.zero, k < n else {
+            key.wipe()
+            chain.wipe()
+            throw WalletError.signingFailed
+        }
+        return HDKey(privateKey: key, chainCode: chain)
     }
 
     public static func derivePath(seed: Data, path: String) throws -> HDKey {
         guard path.hasPrefix("m/") else { throw WalletError.signingFailed }
         var node = try masterKey(seed: seed)
+        var succeeded = false
+        defer {
+            if !succeeded { node.wipe() }
+        }
         for part in path.dropFirst(2).split(separator: "/") {
             let hardenedFlag = part.hasSuffix("'") || part.hasSuffix("h") || part.hasSuffix("H")
             let trimmed = part.trimmingCharacters(in: CharacterSet(charactersIn: "'hH"))
             guard let index = UInt32(trimmed) else { throw WalletError.signingFailed }
-            node = try ckdPriv(parent: node, index: hardenedFlag ? (index | hardened) : index)
+            let next = try ckdPriv(parent: node, index: hardenedFlag ? (index | hardened) : index)
+            node.wipe()
+            node = next
         }
+        succeeded = true
         return node
     }
 
     public static func ckdPriv(parent: HDKey, index: UInt32) throws -> HDKey {
         var data = Data()
+        defer { data.wipe() }
         if index & hardened != 0 {
             data.append(0)
             data.append(parent.privateKey)
@@ -42,7 +55,8 @@ public enum Bip32 {
         data.append(UInt8((index >> 16) & 0xff))
         data.append(UInt8((index >> 8) & 0xff))
         data.append(UInt8(index & 0xff))
-        let I = Hashes.hmacSHA512(key: parent.chainCode, data: data)
+        var I = Hashes.hmacSHA512(key: parent.chainCode, data: data)
+        defer { I.wipe() }
         let il = integer(from: Data(I.prefix(32)))
         guard il < n else { throw WalletError.signingFailed }
         let child = (il + integer(from: parent.privateKey)).modulo(n)

@@ -5,6 +5,7 @@ import DogewalletCore
 @MainActor
 final class AppModel: ObservableObject {
     @Published var hasWallet = false
+    @Published var isLocked = false
     @Published var network: DogecoinNetwork = .mainnet
     @Published var apiBaseURL: String = DogecoinNetwork.mainnet.defaultAPIBaseURL
     @Published var address: String = ""
@@ -13,27 +14,57 @@ final class AppModel: ObservableObject {
     @Published var isRefreshing = false
     @Published var errorMessage: String?
     @Published var pendingMnemonic: String?
-    @Published var revealedMnemonic: String?
+    @Published var sendDraftEpoch: UInt64 = 0
+    @Published var isPreparingSend = false
+    @Published var isSending = false
 
     private var account: WalletAccount?
+    private var lockState = WalletLockState.empty
+    private var refreshGeneration: UInt64 = 0
+    private var refreshTask: Task<Void, Never>?
     private let defaults = UserDefaults.standard
 
     init() {
         if let raw = defaults.string(forKey: "network"), let stored = DogecoinNetwork(rawValue: raw) {
             network = stored
         }
-        apiBaseURL = defaults.string(forKey: apiKey(for: network)) ?? network.defaultAPIBaseURL
+        if let stored = defaults.string(forKey: apiKey(for: network)),
+           let valid = try? ApiURL.requireHttps(stored) {
+            apiBaseURL = valid
+        } else {
+            apiBaseURL = network.defaultAPIBaseURL
+        }
         restore()
     }
 
     func restore() {
+        let present = KeychainStore.hasMnemonic()
+        apply(WalletLockMachine.launched(hasWallet: present))
+        clearUnlockedSession()
+    }
+
+    func lockIfNeeded() {
+        apply(WalletLockMachine.backgrounded(lockState))
+        if lockState.locked {
+            invalidateRefresh()
+            clearUnlockedSession()
+        }
+    }
+
+    func unlockApp() async {
         do {
+            try await BiometricGate.authenticate(reason: "Unlock Dogewallet")
             guard let mnemonic = try KeychainStore.loadMnemonic() else {
-                hasWallet = false
+                apply(WalletLockMachine.wiped())
+                clearUnlockedSession()
                 return
             }
             try unlock(mnemonic: mnemonic)
+            apply(WalletLockMachine.authSucceeded(lockState))
+            errorMessage = nil
+            await refresh()
         } catch {
+            apply(WalletLockMachine.authFailed(lockState))
             errorMessage = error.localizedDescription
         }
     }
@@ -47,6 +78,7 @@ final class AppModel: ObservableObject {
         try KeychainStore.saveMnemonic(mnemonic)
         pendingMnemonic = nil
         try unlock(mnemonic: mnemonic)
+        apply(WalletLockMachine.walletCreated())
     }
 
     func importMnemonic(_ mnemonic: String) throws {
@@ -54,91 +86,192 @@ final class AppModel: ObservableObject {
         guard Bip39.validate(normalized) else { throw WalletError.invalidMnemonic }
         try KeychainStore.saveMnemonic(normalized)
         try unlock(mnemonic: normalized)
+        apply(WalletLockMachine.walletCreated())
     }
 
     func setNetwork(_ newNetwork: DogecoinNetwork) {
+        guard lockState.canUseWallet else { return }
+        let mnemonic = account?.mnemonic
+        invalidateRefresh()
+        account?.wipe()
+        account = nil
         network = newNetwork
         defaults.set(newNetwork.rawValue, forKey: "network")
-        apiBaseURL = defaults.string(forKey: apiKey(for: newNetwork)) ?? newNetwork.defaultAPIBaseURL
-        if let mnemonic = account?.mnemonic {
+        if let stored = defaults.string(forKey: apiKey(for: newNetwork)),
+           let valid = try? ApiURL.requireHttps(stored) {
+            apiBaseURL = valid
+        } else {
+            apiBaseURL = newNetwork.defaultAPIBaseURL
+        }
+        clearWalletSurface()
+        sendDraftEpoch += 1
+        if let mnemonic {
             try? unlock(mnemonic: mnemonic)
         }
         Task { await refresh() }
     }
 
-    func setAPIBaseURL(_ url: String) {
+    func setAPIBaseURL(_ url: String) async throws {
+        try await requireFreshAuth(reason: "Confirm changing the Dogewallet API URL")
         let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
-        apiBaseURL = trimmed.isEmpty ? network.defaultAPIBaseURL : trimmed
+        apiBaseURL = trimmed.isEmpty ? network.defaultAPIBaseURL : try ApiURL.requireHttps(trimmed)
         defaults.set(apiBaseURL, forKey: apiKey(for: network))
-        Task { await refresh() }
+        await refresh()
     }
 
     func refresh() async {
-        guard let account else { return }
+        guard lockState.canUseWallet, let account else { return }
+        refreshTask?.cancel()
+        let generation = refreshGeneration
+        let networkAtStart = network
+        let address = account.address
+        let api = apiBaseURL
         isRefreshing = true
-        defer { isRefreshing = false }
-        let client = NetworkClientFactory.create(baseURL: apiBaseURL)
-        do {
-            async let balance = client.getBalance(address: account.address)
-            async let history = client.getHistory(address: account.address)
-            let loadedBalance = try await balance
-            let loadedHistory = try await history
-            balanceKoinu = loadedBalance.totalKoinu
-            self.history = loadedHistory
-            errorMessage = nil
-        } catch {
-            errorMessage = "Could not refresh from the Dogecoin API."
+        let task = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let client = try NetworkClientFactory.create(baseURL: api)
+                async let balance = client.getBalance(address: address)
+                async let history = client.getHistory(address: address)
+                let loadedBalance = try await balance
+                let loadedHistory = try await history
+                guard RefreshEpoch.accepts(
+                    resultGeneration: generation,
+                    currentGeneration: self.refreshGeneration,
+                    resultNetwork: networkAtStart.rawValue,
+                    currentNetwork: self.network.rawValue
+                ) else { return }
+                self.balanceKoinu = loadedBalance.totalKoinu
+                self.history = loadedHistory
+                self.errorMessage = nil
+            } catch is CancellationError {
+                return
+            } catch {
+                guard RefreshEpoch.accepts(
+                    resultGeneration: generation,
+                    currentGeneration: self.refreshGeneration,
+                    resultNetwork: networkAtStart.rawValue,
+                    currentNetwork: self.network.rawValue
+                ) else { return }
+                self.errorMessage = "Could not refresh from the Dogecoin API."
+            }
+        }
+        refreshTask = task
+        await task.value
+        if RefreshEpoch.accepts(
+            resultGeneration: generation,
+            currentGeneration: refreshGeneration,
+            resultNetwork: networkAtStart.rawValue,
+            currentNetwork: network.rawValue
+        ) {
+            isRefreshing = false
         }
     }
 
     func previewSend(recipient: String, amountText: String, sendMax: Bool) async throws -> SendPreview {
-        guard let account else { throw WalletError.invalidMnemonic }
-        let client = NetworkClientFactory.create(baseURL: apiBaseURL)
+        guard !isPreparingSend, !isSending else { throw WalletAppError.sendInProgress }
+        guard lockState.canUseWallet, let account else { throw WalletAppError.locked }
+        isPreparingSend = true
+        defer { isPreparingSend = false }
+        let client = try NetworkClientFactory.create(baseURL: apiBaseURL)
         let utxos = try await client.getUTXOs(address: account.address)
+        let expectedScript = UtxoVerifier.expectedP2PKHScript(account: account)
+        for utxo in utxos {
+            try UtxoVerifier.verifyReportedScript(utxo, expectedScript: expectedScript)
+        }
         let amount = sendMax ? nil : try Amount.parseDoge(amountText)
-        return try SpendService.preview(
+        let preview = try SpendService.preview(
             account: account,
             utxos: utxos,
             recipient: recipient,
             amountKoinu: amount,
             sendMax: sendMax
         )
+        try await UtxoVerifier.verifySelected(preview.plan.selected, expectedScript: expectedScript) { txid in
+            try await client.getRawTransactionHex(txid: txid)
+        }
+        return preview
     }
 
     func confirmSend(_ preview: SendPreview) async throws -> SignedTransaction {
-        guard let account else { throw WalletError.invalidMnemonic }
+        guard !isSending else { throw WalletAppError.sendInProgress }
+        isSending = true
+        defer { isSending = false }
+        try await requireFreshAuth(reason: "Confirm sending Dogecoin")
+        guard lockState.canUseWallet, let account else { throw WalletAppError.locked }
+        let client = try NetworkClientFactory.create(baseURL: apiBaseURL)
+        try await UtxoVerifier.verifySelected(
+            preview.plan.selected,
+            expectedScript: UtxoVerifier.expectedP2PKHScript(account: account)
+        ) { txid in
+            try await client.getRawTransactionHex(txid: txid)
+        }
         let signed = try SpendService.sign(account: account, preview: preview)
-        let client = NetworkClientFactory.create(baseURL: apiBaseURL)
-        let txid = try await client.broadcast(rawTxHex: signed.rawHex)
+        let serverTxid = try await client.broadcast(rawTxHex: signed.rawHex)
+        let localTxid = try BroadcastTxid.verifiedLocalTxid(serverTxid: serverTxid, localTxid: signed.txid)
         await refresh()
-        return SignedTransaction(rawHex: signed.rawHex, txid: txid, feeKoinu: signed.feeKoinu, sizeBytes: signed.sizeBytes)
+        return SignedTransaction(rawHex: signed.rawHex, txid: localTxid, feeKoinu: signed.feeKoinu, sizeBytes: signed.sizeBytes)
     }
 
-    func revealMnemonic() async throws {
-        try await BiometricGate.authenticate(reason: "Reveal your Dogewallet recovery phrase")
-        revealedMnemonic = account?.mnemonic
+    func revealMnemonic() async throws -> String {
+        try await requireFreshAuth(reason: "Reveal your Dogewallet recovery phrase")
+        guard let mnemonic = account?.mnemonic else { throw WalletAppError.locked }
+        return mnemonic
     }
 
-    func hideMnemonic() {
-        revealedMnemonic = nil
-    }
-
-    func wipe() {
+    func wipe() async throws {
+        try await requireFreshAuth(reason: "Confirm wiping this Dogewallet")
+        invalidateRefresh()
         account?.wipe()
         account = nil
         KeychainStore.deleteMnemonic()
-        hasWallet = false
-        address = ""
-        balanceKoinu = 0
-        history = []
+        apply(WalletLockMachine.wiped())
+        clearUnlockedSession()
         pendingMnemonic = nil
-        revealedMnemonic = nil
+        sendDraftEpoch += 1
+    }
+
+    private func requireFreshAuth(reason: String) async throws {
+        guard lockState.canUseWallet else { throw WalletAppError.locked }
+        try await BiometricGate.authenticate(reason: reason)
+        guard WalletLockMachine.allowsSensitiveAction(lockState, freshAuthSucceeded: true) else {
+            throw WalletAppError.locked
+        }
     }
 
     private func unlock(mnemonic: String) throws {
+        account?.wipe()
         account = try WalletFactory.account(from: mnemonic, network: network)
         address = account?.address ?? ""
         hasWallet = true
+        isLocked = false
+    }
+
+    private func apply(_ state: WalletLockState) {
+        lockState = state
+        hasWallet = state.hasWallet
+        isLocked = state.locked
+    }
+
+    private func invalidateRefresh() {
+        refreshGeneration += 1
+        refreshTask?.cancel()
+        refreshTask = nil
+        isRefreshing = false
+    }
+
+    private func clearWalletSurface() {
+        address = ""
+        balanceKoinu = 0
+        history = []
+        errorMessage = nil
+        isRefreshing = false
+    }
+
+    private func clearUnlockedSession() {
+        account?.wipe()
+        account = nil
+        clearWalletSurface()
     }
 
     private func apiKey(for network: DogecoinNetwork) -> String {

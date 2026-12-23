@@ -27,7 +27,12 @@ public enum DogecoinAddress {
     }
 
     public static func decode(_ address: String, expected: DogecoinNetwork? = nil) throws -> DecodedAddress {
+        guard address.count <= 128 else { throw WalletError.invalidAddress }
         let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 128 else { throw WalletError.invalidAddress }
+        guard trimmed.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value != 0x7F }) else {
+            throw WalletError.invalidAddress
+        }
         let payload = try Base58.decodeCheck(trimmed)
         guard payload.count == 21 else { throw WalletError.invalidAddress }
         let version = payload[0]
@@ -58,11 +63,13 @@ public enum DogecoinAddress {
     }
 
     public static func parsePaymentURI(_ raw: String, network: DogecoinNetwork) throws -> (address: String, amountKoinu: Int64?) {
+        guard raw.count <= 2048 else { throw WalletError.invalidAddress }
         var text = raw
             .replacingOccurrences(of: "\u{FEFF}", with: "")
-            .replacingOccurrences(of: "\r", with: "")
-            .replacingOccurrences(of: "\n", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value != 0x7F }) else {
+            throw WalletError.invalidAddress
+        }
         let lower = text.lowercased()
         if lower.hasPrefix("dogecoin:") {
             text = String(text.dropFirst("dogecoin:".count))
@@ -80,6 +87,7 @@ public enum DogecoinAddress {
         }
         _ = try decode(address, expected: network)
         var amount: Int64?
+        var sawAmount = false
         if parts.count == 2 {
             for pair in parts[1].split(separator: "&") {
                 if pair.isEmpty { continue }
@@ -88,7 +96,10 @@ public enum DogecoinAddress {
                 let value = kv.count == 2 ? decodeQuery(String(kv[1])).trimmingCharacters(in: .whitespacesAndNewlines) : ""
                 let required = key.lowercased().hasPrefix("req-")
                 let name = required ? String(key.dropFirst(4)) : key
-                if name.lowercased() == "amount", !value.isEmpty {
+                if name.lowercased() == "amount" {
+                    if sawAmount { throw WalletError.duplicatePaymentAmount }
+                    sawAmount = true
+                    guard !value.isEmpty else { throw WalletError.invalidAmount }
                     amount = try Amount.parseDoge(value)
                 } else if name.lowercased() == "label" || name.lowercased() == "message" {
                     continue

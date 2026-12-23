@@ -1,5 +1,9 @@
 import SwiftUI
 
+enum PrivacyNotice {
+    static let singleAddress = "Dogewallet currently uses a single static address for receives and change. Anyone you share this address with, and the configured explorer API, can see this wallet's full balance, transaction history, and request IP. Treat it like a small spending wallet and avoid storing large balances here."
+}
+
 enum DogeTheme {
     static let paper = Color(red: 0.973, green: 0.957, blue: 0.925)
     static let ink = Color(red: 0.102, green: 0.086, blue: 0.071)

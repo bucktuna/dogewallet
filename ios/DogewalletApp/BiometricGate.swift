@@ -4,14 +4,12 @@ import LocalAuthentication
 enum BiometricGate {
     static func authenticate(reason: String) async throws {
         let context = LAContext()
+        context.localizedCancelTitle = "Cancel"
         var error: NSError?
-        let policy: LAPolicy = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error)
-            ? .deviceOwnerAuthenticationWithBiometrics
-            : .deviceOwnerAuthentication
-        guard context.canEvaluatePolicy(policy, error: &error) else {
-            throw WalletAppError.biometric
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
+            throw WalletAppError.authUnavailable
         }
-        let ok = try await context.evaluatePolicy(policy, localizedReason: reason)
+        let ok = try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
         if !ok { throw WalletAppError.biometric }
     }
 }

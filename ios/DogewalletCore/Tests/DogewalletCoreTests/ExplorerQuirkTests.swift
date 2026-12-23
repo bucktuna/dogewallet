@@ -1,0 +1,159 @@
+import XCTest
+@testable import DogewalletCore
+
+final class ExplorerQuirkTests: XCTestCase {
+    private let address = "DBus3bamQjgJULBJtYXpEzDWQRwF5iwxgC"
+    private let confirmedTxid = String(repeating: "aa", count: 32)
+    private let mempoolTxid = String(repeating: "bb", count: 32)
+    private let sharedTxid = String(repeating: "cc", count: 32)
+
+    func testEsploraHistoryDedupesMempoolAndConfirmedByTxid() async throws {
+        let mempool = """
+        [\(esploraTx(txid: mempoolTxid, confirmed: false, value: 100_000_000)),
+         \(esploraTx(txid: sharedTxid.uppercased(), confirmed: false, value: 200_000_000))]
+        """
+        let confirmed = """
+        [\(esploraTx(txid: sharedTxid, confirmed: true, value: 200_000_000)),
+         \(esploraTx(txid: confirmedTxid, confirmed: true, value: 300_000_000)),
+         \(esploraTx(txid: confirmedTxid.uppercased(), confirmed: true, value: 300_000_000))]
+        """
+        let client = EsploraClient(
+            baseURL: "https://example.com",
+            transport: RoutingTransport(routes: [
+                "/txs/mempool": Data(mempool.utf8),
+                "/txs": Data(confirmed.utf8),
+            ])
+        )
+        let history = try await client.getHistory(address: address)
+        XCTAssertEqual(history.map(\.txid).map { $0.lowercased() }, [mempoolTxid, sharedTxid, confirmedTxid])
+        XCTAssertEqual(history[0].confirmations, 0)
+        XCTAssertEqual(history[1].confirmations, 1)
+        XCTAssertEqual(history[2].confirmations, 1)
+    }
+
+    func testEsploraUtxoParsingFiltersUnconfirmed() async throws {
+        let json = """
+        [
+          {"txid":"\(confirmedTxid)","vout":0,"value":100000000,"status":{"confirmed":true}},
+          {"txid":"\(mempoolTxid)","vout":1,"value":200000000,"status":{"confirmed":false}},
+          {"txid":"\(sharedTxid)","vout":0,"value":300000000}
+        ]
+        """
+        let client = EsploraClient(
+            baseURL: "https://example.com",
+            transport: RoutingTransport(routes: ["/utxo": Data(json.utf8)])
+        )
+        let utxos = try await client.getUTXOs(address: address)
+        XCTAssertEqual(utxos.count, 1)
+        XCTAssertEqual(utxos[0].txid, confirmedTxid)
+        XCTAssertEqual(utxos[0].valueKoinu, 100_000_000)
+    }
+
+    func testBlockCypherParsesUnconfirmedTxrefsAndPaginates() async throws {
+        let page1 = """
+        {
+          "hasMore": true,
+          "unconfirmed_txrefs": [
+            {"tx_hash":"\(mempoolTxid)","value":100000000,"confirmations":0}
+          ],
+          "txrefs": [
+            {"tx_hash":"\(confirmedTxid)","value":200000000,"confirmations":3,"block_height":120,"tx_output_n":0,"spent":false},
+            {"tx_hash":"\(sharedTxid)","value":300000000,"confirmations":2,"block_height":110,"tx_output_n":1,"spent":false}
+          ]
+        }
+        """
+        let page2 = """
+        {
+          "hasMore": true,
+          "txrefs": [
+            {"tx_hash":"\(confirmedTxid.uppercased())","value":200000000,"confirmations":4,"block_height":90,"tx_output_n":0,"spent":false},
+            {"tx_hash":"\(String(repeating: "dd", count: 32))","value":400000000,"confirmations":5,"block_height":80,"tx_output_n":0,"spent":false}
+          ]
+        }
+        """
+        let stalled = """
+        {
+          "hasMore": true,
+          "txrefs": [
+            {"tx_hash":"\(String(repeating: "dd", count: 32))","value":400000000,"confirmations":5,"block_height":80,"tx_output_n":0,"spent":false}
+          ]
+        }
+        """
+        let transport = RoutingTransport(routes: [
+            "before=110": Data(page2.utf8),
+            "before=80": Data(stalled.utf8),
+            "/addrs/": Data(page1.utf8),
+        ])
+        let client = BlockCypherClient(baseURL: "https://api.blockcypher.com/v1/doge/main", transport: transport)
+
+        let history = try await client.getHistory(address: address)
+        XCTAssertEqual(history.map { $0.txid.lowercased() }, [
+            mempoolTxid,
+            confirmedTxid,
+            sharedTxid,
+            String(repeating: "dd", count: 32),
+        ])
+        XCTAssertEqual(history[0].confirmations, 0)
+        XCTAssertTrue(transport.requested.contains { $0.contains("before=110") })
+        XCTAssertTrue(transport.requested.contains { $0.contains("before=80") })
+
+        transport.requested.removeAll()
+        let utxos = try await client.getUTXOs(address: address)
+        XCTAssertEqual(Set(utxos.map { $0.txid.lowercased() }), [
+            confirmedTxid,
+            sharedTxid,
+            String(repeating: "dd", count: 32),
+        ])
+        XCTAssertEqual(utxos.count, 3)
+        XCTAssertFalse(utxos.contains { $0.txid.lowercased() == mempoolTxid })
+    }
+
+    func testBlockCypherPaginationCursorStopsWhenHeightDoesNotDecrease() throws {
+        XCTAssertEqual(
+            BlockCypherPaging.nextBefore(hasMore: true, pagesFetched: 1, lowestBlockHeight: 110, previousLowest: nil),
+            110
+        )
+        XCTAssertNil(
+            BlockCypherPaging.nextBefore(hasMore: true, pagesFetched: 2, lowestBlockHeight: 110, previousLowest: 110)
+        )
+        XCTAssertNil(
+            BlockCypherPaging.nextBefore(hasMore: true, pagesFetched: 5, lowestBlockHeight: 50, previousLowest: 80)
+        )
+        XCTAssertNil(
+            BlockCypherPaging.nextBefore(hasMore: false, pagesFetched: 1, lowestBlockHeight: 110, previousLowest: nil)
+        )
+        let refs: [[String: Any]] = [
+            ["block_height": 120],
+            ["block_height": 110],
+        ]
+        XCTAssertEqual(try BlockCypherPaging.lowestBlockHeight(in: refs), 110)
+    }
+
+    private func esploraTx(txid: String, confirmed: Bool, value: Int64) -> String {
+        """
+        {"txid":"\(txid)","vin":[],"vout":[{"scriptpubkey_address":"\(address)","value":\(value)}],"status":{"confirmed":\(confirmed)}}
+        """
+    }
+}
+
+private final class RoutingTransport: HTTPTransport, @unchecked Sendable {
+    let routes: [String: Data]
+    var requested: [String] = []
+
+    init(routes: [String: Data]) {
+        self.routes = routes
+    }
+
+    func get(url: URL) async throws -> Data {
+        requested.append(url.absoluteString)
+        let match = routes.keys.sorted { $0.count > $1.count }.first { url.absoluteString.contains($0) }
+        guard let match, let data = routes[match] else {
+            throw WalletError.network("Unexpected URL \(url.absoluteString)")
+        }
+        return data
+    }
+
+    func post(url: URL, body: Data, contentType: String) async throws -> Data {
+        try await get(url: url)
+    }
+}

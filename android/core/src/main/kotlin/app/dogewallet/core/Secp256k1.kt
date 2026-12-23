@@ -43,12 +43,17 @@ object Secp256k1 {
     }
 
     fun verifyDigest(publicKeyCompressed: ByteArray, digest: ByteArray, derSignature: ByteArray): Boolean {
-        val point: ECPoint = curve.curve.decodePoint(publicKeyCompressed)
-        val (r, s) = derDecode(derSignature)
-        if (s > halfN) return false
-        val signer = ECDSASigner()
-        signer.init(false, ECPublicKeyParameters(point, domain))
-        return signer.verifySignature(digest, r, s)
+        if (digest.size != 32) return false
+        return try {
+            val point: ECPoint = curve.curve.decodePoint(publicKeyCompressed)
+            val (r, s) = derDecode(derSignature)
+            if (s > halfN) return false
+            val signer = ECDSASigner()
+            signer.init(false, ECPublicKeyParameters(point, domain))
+            signer.verifySignature(digest, r, s)
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun derEncode(r: BigInteger, s: BigInteger): ByteArray {

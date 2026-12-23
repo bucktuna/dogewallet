@@ -1,5 +1,7 @@
 package app.dogewallet.core.network
 
+import app.dogewallet.core.ExplorerHistory
+import app.dogewallet.core.ExplorerUtxo
 import app.dogewallet.core.Utxo
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
@@ -13,8 +15,8 @@ class EsploraClient(
         val json = JsonParser.parseString(transport.get("$baseUrl/address/$address")).asJsonObject
         val chain = json.obj("chain_stats")
         val mempool = json.obj("mempool_stats")
-        val confirmed = chain.long("funded_txo_sum") - chain.long("spent_txo_sum")
-        val unconfirmed = mempool.long("funded_txo_sum") - mempool.long("spent_txo_sum")
+        val confirmed = app.dogewallet.core.Amount.subtract(chain.long("funded_txo_sum"), chain.long("spent_txo_sum"))
+        val unconfirmed = app.dogewallet.core.Amount.subtract(mempool.long("funded_txo_sum"), mempool.long("spent_txo_sum"))
         return WalletBalance(confirmed, unconfirmed)
     }
 
@@ -23,15 +25,16 @@ class EsploraClient(
         val utxos = mutableListOf<Utxo>()
         for (element in array) {
             val item = element.asJsonObject
-            utxos.add(
-                Utxo(
-                    txid = item.string("txid"),
-                    vout = item.int("vout"),
-                    valueKoinu = item.long("value"),
-                )
+            val utxo = Utxo(
+                txid = item.string("txid"),
+                vout = item.int("vout"),
+                valueKoinu = item.long("value"),
             )
+            app.dogewallet.core.CoinSelection.validateUtxo(utxo)
+            if (!ExplorerUtxo.isConfirmedEsplora(item)) continue
+            utxos.add(utxo)
         }
-        return utxos
+        return ExplorerUtxo.dedupe(utxos)
     }
 
     override fun getHistory(address: String): List<HistoryItem> {
@@ -48,13 +51,17 @@ class EsploraClient(
                 for (vinEl in tx.array("vin")) {
                     val prev = vinEl.asJsonObject.getAsJsonObject("prevout") ?: continue
                     if (prev.optString("scriptpubkey_address") == address) {
-                        delta -= prev.long("value")
+                        val value = prev.long("value")
+                        app.dogewallet.core.Amount.requireMoneyRange(value)
+                        delta = app.dogewallet.core.Amount.subtract(delta, value)
                     }
                 }
                 for (voutEl in tx.array("vout")) {
                     val out = voutEl.asJsonObject
                     if (out.optString("scriptpubkey_address") == address) {
-                        delta += out.long("value")
+                        val value = out.long("value")
+                        app.dogewallet.core.Amount.requireMoneyRange(value)
+                        delta = app.dogewallet.core.Amount.add(delta, value)
                     }
                 }
                 val status = tx.obj("status")
@@ -71,8 +78,16 @@ class EsploraClient(
             }
         }
         consume(mempool)
+        val unconfirmedItems = items.toList()
+        items.clear()
         consume(confirmed)
-        return items
+        return ExplorerHistory.merge(unconfirmedItems, items)
+    }
+
+    override fun getRawTransactionHex(txid: String): String {
+        val hex = transport.get("$baseUrl/tx/$txid/hex").trim()
+        require(hex.isNotEmpty()) { "previous transaction hex is missing" }
+        return hex
     }
 
     override fun broadcast(rawTxHex: String): String {

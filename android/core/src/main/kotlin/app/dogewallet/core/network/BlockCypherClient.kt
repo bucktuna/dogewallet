@@ -1,5 +1,8 @@
 package app.dogewallet.core.network
 
+import app.dogewallet.core.BlockCypherPaging
+import app.dogewallet.core.ExplorerHistory
+import app.dogewallet.core.ExplorerUtxo
 import app.dogewallet.core.Utxo
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
@@ -12,58 +15,107 @@ class BlockCypherClient(
 ) : DogecoinNetworkClient {
     override fun getBalance(address: String): WalletBalance {
         val json = JsonParser.parseString(transport.get("$baseUrl/addrs/$address/balance")).asJsonObject
+        val confirmed = json.long("balance")
+        val unconfirmed = json.long("unconfirmed_balance")
+        app.dogewallet.core.Amount.requireMoneyRange(confirmed)
         return WalletBalance(
-            confirmedKoinu = json.long("balance"),
-            unconfirmedKoinu = json.long("unconfirmed_balance"),
+            confirmedKoinu = confirmed,
+            unconfirmedKoinu = unconfirmed,
         )
     }
 
     override fun getUtxos(address: String): List<Utxo> {
-        val json = JsonParser.parseString(
-            transport.get("$baseUrl/addrs/$address?unspentOnly=true&limit=2000&includeScript=true")
-        ).asJsonObject
-        val refs = json.array("txrefs")
         val utxos = mutableListOf<Utxo>()
-        for (element in refs) {
-            val ref = element.asJsonObject
-            if (ref.bool("spent")) continue
-            utxos.add(
-                Utxo(
+        var before: Int? = null
+        var previousLowest: Int? = null
+        var pagesFetched = 0
+        while (pagesFetched < BlockCypherPaging.MAX_PAGES) {
+            val beforeQuery = before?.let { "&before=$it" }.orEmpty()
+            val json = JsonParser.parseString(
+                transport.get("$baseUrl/addrs/$address?unspentOnly=true&limit=2000&includeScript=true$beforeQuery")
+            ).asJsonObject
+            pagesFetched += 1
+            val refs = json.array("txrefs")
+            for (element in refs) {
+                val ref = element.asJsonObject
+                if (ref.bool("spent")) continue
+                if (ref.has("confirmations") && ref.int("confirmations") <= 0) continue
+                val utxo = Utxo(
                     txid = ref.string("tx_hash"),
                     vout = ref.int("tx_output_n"),
                     valueKoinu = ref.long("value"),
                     scriptPubKeyHex = ref.optString("script"),
                 )
-            )
+                app.dogewallet.core.CoinSelection.validateUtxo(utxo)
+                utxos.add(utxo)
+            }
+            val lowest = BlockCypherPaging.lowestBlockHeight(refs)
+            val next = BlockCypherPaging.nextBefore(
+                hasMore = json.bool("hasMore"),
+                pagesFetched = pagesFetched,
+                lowestBlockHeight = lowest,
+                previousLowest = previousLowest,
+            ) ?: break
+            previousLowest = lowest
+            before = next
         }
-        return utxos
+        return ExplorerUtxo.dedupe(utxos)
     }
 
     override fun getHistory(address: String): List<HistoryItem> {
-        val json = JsonParser.parseString(transport.get("$baseUrl/addrs/$address?limit=50")).asJsonObject
-        val items = mutableListOf<HistoryItem>()
-        fun consume(array: JsonArray, unconfirmed: Boolean) {
-            for (element in array) {
-                val ref = element.asJsonObject
-                val inputN = if (ref.has("tx_input_n")) ref.int("tx_input_n") else -1
-                val incoming = inputN < 0
-                val value = ref.long("value")
-                val confirmed = ref.optString("confirmed")
-                val ts = confirmed?.let { runCatching { Instant.parse(it).epochSecond }.getOrNull() }
-                items.add(
-                    HistoryItem(
-                        txid = ref.string("tx_hash"),
-                        amountKoinu = if (incoming) value else -value,
-                        confirmations = if (unconfirmed) 0 else ref.int("confirmations"),
-                        timestampEpochSeconds = ts,
-                        incoming = incoming,
-                    )
-                )
+        val unconfirmed = mutableListOf<HistoryItem>()
+        val confirmed = mutableListOf<HistoryItem>()
+        var before: Int? = null
+        var previousLowest: Int? = null
+        var pagesFetched = 0
+        while (pagesFetched < BlockCypherPaging.MAX_PAGES) {
+            val beforeQuery = before?.let { "&before=$it" }.orEmpty()
+            val json = JsonParser.parseString(transport.get("$baseUrl/addrs/$address?limit=50$beforeQuery")).asJsonObject
+            pagesFetched += 1
+            if (pagesFetched == 1) {
+                unconfirmed.addAll(historyItems(json.array("unconfirmed_txrefs"), unconfirmed = true))
             }
+            val refs = json.array("txrefs")
+            confirmed.addAll(historyItems(refs, unconfirmed = false))
+            val lowest = BlockCypherPaging.lowestBlockHeight(refs)
+            val next = BlockCypherPaging.nextBefore(
+                hasMore = json.bool("hasMore"),
+                pagesFetched = pagesFetched,
+                lowestBlockHeight = lowest,
+                previousLowest = previousLowest,
+            ) ?: break
+            previousLowest = lowest
+            before = next
         }
-        consume(json.array("unconfirmed_txrefs"), true)
-        consume(json.array("txrefs"), false)
-        return items.distinctBy { it.txid + ":" + it.incoming + ":" + it.amountKoinu }
+        return ExplorerHistory.merge(unconfirmed, confirmed)
+    }
+
+    private fun historyItems(array: JsonArray, unconfirmed: Boolean): List<HistoryItem> {
+        val items = mutableListOf<HistoryItem>()
+        for (element in array) {
+            val ref = element.asJsonObject
+            val inputN = if (ref.has("tx_input_n")) ref.int("tx_input_n") else -1
+            val incoming = inputN < 0
+            val value = ref.long("value")
+            app.dogewallet.core.Amount.requireMoneyRange(value)
+            val confirmedAt = ref.optString("confirmed")
+            val ts = confirmedAt?.let { runCatching { Instant.parse(it).epochSecond }.getOrNull() }
+            items.add(
+                HistoryItem(
+                    txid = ref.string("tx_hash"),
+                    amountKoinu = if (incoming) value else app.dogewallet.core.Amount.subtract(0, value),
+                    confirmations = if (unconfirmed) 0 else ref.int("confirmations"),
+                    timestampEpochSeconds = ts,
+                    incoming = incoming,
+                )
+            )
+        }
+        return items
+    }
+
+    override fun getRawTransactionHex(txid: String): String {
+        val json = JsonParser.parseString(transport.get("$baseUrl/txs/$txid?includeHex=true")).asJsonObject
+        return json.optString("hex") ?: error("previous transaction hex is missing")
     }
 
     override fun broadcast(rawTxHex: String): String {
@@ -76,8 +128,29 @@ class BlockCypherClient(
     }
 }
 
-internal fun JsonObject.long(key: String): Long = if (has(key) && !get(key).isJsonNull) get(key).asLong else 0L
-internal fun JsonObject.int(key: String): Int = if (has(key) && !get(key).isJsonNull) get(key).asInt else 0
+internal fun JsonObject.long(key: String): Long = strictLong(key)
+internal fun JsonObject.int(key: String): Int = strictInt(key)
+
+internal fun JsonObject.strictLong(key: String): Long {
+    require(has(key) && !get(key).isJsonNull) { "missing integer field $key" }
+    return strictLong(get(key), key)
+}
+
+internal fun JsonObject.strictInt(key: String): Int {
+    val value = strictLong(key)
+    require(value in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) { "integer $key is out of range" }
+    return value.toInt()
+}
+
+internal fun strictLong(element: com.google.gson.JsonElement, field: String): Long {
+    require(element.isJsonPrimitive) { "expected an integer for $field" }
+    val primitive = element.asJsonPrimitive
+    require(!primitive.isBoolean) { "boolean is not a valid integer for $field" }
+    require(primitive.isNumber) { "expected an integer for $field" }
+    val text = primitive.asString
+    require(text.matches(Regex("-?\\d+"))) { "expected an integer for $field" }
+    return text.toLongOrNull() ?: error("integer $field is out of range")
+}
 internal fun JsonObject.bool(key: String): Boolean = has(key) && !get(key).isJsonNull && get(key).asBoolean
 internal fun JsonObject.string(key: String): String = get(key).asString
 internal fun JsonObject.optString(key: String): String? =

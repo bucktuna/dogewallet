@@ -9,22 +9,34 @@ object Amount {
     const val DUST_KOINU: Long = 1_000_000L // 0.01 DOGE soft dust / change discard
     const val HARD_DUST_KOINU: Long = 100_000L // 0.001 DOGE
     const val FEE_KOINU_PER_BYTE: Long = 1_000L // 0.01 DOGE/kB
+    const val MAX_TX_FEE_KOINU: Long = 10_000_000_000L // 100 DOGE, Dogecoin Core DEFAULT_TRANSACTION_MAXFEE
+    const val HIGH_TX_FEE_PER_KB: Long = 1_000_000_000L // 10 DOGE/kB
+    const val HIGH_TX_FEE_KOINU: Long = 100_000_000L // 1 DOGE
+    const val MAX_MONEY_KOINU: Long = 1_000_000_000_000_000_000L // 10^18 koinu, Dogecoin Core MAX_MONEY
 
     fun parseDoge(input: String): Long {
         val text = input.trim()
         require(text.isNotEmpty()) { "amount is empty" }
-        require(text.matches(Regex("""\d+(\.\d{1,8})?"""))) { "invalid DOGE amount" }
+        require(text.none { it.code < 0x20 || it.code == 0x7F }) { "invalid DOGE amount" }
+        require(!text.startsWith("+") && !text.startsWith("-")) { "invalid DOGE amount" }
+        require(text.matches(Regex("""[0-9]+(\.[0-9]{1,8})?"""))) { "invalid DOGE amount" }
         val parts = text.split('.')
-        val whole = parts[0].toLong()
+        require(parts.size <= 2) { "invalid DOGE amount" }
+        val whole = parts[0].toLongOrNull() ?: error("invalid DOGE amount")
         val frac = if (parts.size == 2) parts[1].padEnd(8, '0') else "00000000"
-        val koinu = Math.addExact(Math.multiplyExact(whole, KOINU_PER_DOGE), frac.toLong())
-        require(koinu >= 0) { "amount overflow" }
+        val koinu = try {
+            Math.addExact(Math.multiplyExact(whole, KOINU_PER_DOGE), frac.toLong())
+        } catch (_: ArithmeticException) {
+            throw IllegalArgumentException("amount overflow")
+        }
+        require(koinu > 0) { "invalid DOGE amount" }
+        requireMoneyRange(koinu)
         return koinu
     }
 
     fun formatDoge(koinu: Long): String {
         val sign = if (koinu < 0) "-" else ""
-        val abs = kotlin.math.abs(koinu)
+        val abs = if (koinu == Long.MIN_VALUE) Long.MAX_VALUE else kotlin.math.abs(koinu)
         val whole = abs / KOINU_PER_DOGE
         val frac = abs % KOINU_PER_DOGE
         return if (frac == 0L) {
@@ -35,8 +47,51 @@ object Amount {
         }
     }
 
-    fun estimateFee(inputCount: Int, outputCount: Int): Long {
-        val size = 10 + (148 * inputCount) + (34 * outputCount)
-        return size.toLong() * FEE_KOINU_PER_BYTE
+    fun estimateSize(inputCount: Int, outputCount: Int): Int =
+        CoinSelection.estimateSize(inputCount, outputCount)
+
+    fun estimateFee(inputCount: Int, outputCount: Int): Long =
+        try {
+            Math.multiplyExact(estimateSize(inputCount, outputCount).toLong(), FEE_KOINU_PER_BYTE)
+        } catch (_: ArithmeticException) {
+            throw IllegalArgumentException("fee overflow")
+        }
+
+    fun requireFeeWithinCap(feeKoinu: Long) {
+        require(feeKoinu >= 0 && feeKoinu <= MAX_TX_FEE_KOINU) {
+            "Transaction fee exceeds the 100 DOGE maximum."
+        }
+    }
+
+    fun requireMoneyRange(koinu: Long) {
+        require(koinu >= 0 && koinu <= MAX_MONEY_KOINU) { "amount is outside the valid money range" }
+    }
+
+    fun add(lhs: Long, rhs: Long): Long =
+        try {
+            Math.addExact(lhs, rhs)
+        } catch (_: ArithmeticException) {
+            throw IllegalArgumentException("amount overflow")
+        }
+
+    fun subtract(lhs: Long, rhs: Long): Long =
+        try {
+            Math.subtractExact(lhs, rhs)
+        } catch (_: ArithmeticException) {
+            throw IllegalArgumentException("amount overflow")
+        }
+
+    fun multiply(lhs: Long, rhs: Long): Long =
+        try {
+            Math.multiplyExact(lhs, rhs)
+        } catch (_: ArithmeticException) {
+            throw IllegalArgumentException("amount overflow")
+        }
+
+    fun isHighFee(feeKoinu: Long, sizeBytes: Int): Boolean {
+        if (feeKoinu >= HIGH_TX_FEE_KOINU) return true
+        if (sizeBytes <= 0) return feeKoinu > 0
+        val feePerKb = multiply(feeKoinu, 1_000L) / sizeBytes
+        return feePerKb > HIGH_TX_FEE_PER_KB
     }
 }

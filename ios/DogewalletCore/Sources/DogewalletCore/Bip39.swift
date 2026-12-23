@@ -4,6 +4,8 @@ import Security
 #endif
 
 public enum Bip39 {
+    private static let allowedWordCounts: Set<Int> = [12, 15, 18, 21, 24]
+
     private static let wordlist: [String] = {
         guard let url = Bundle.module.url(forResource: "bip39-english", withExtension: "txt"),
               let text = try? String(contentsOf: url, encoding: .utf8) else {
@@ -58,6 +60,7 @@ public enum Bip39 {
 
     public static func normalize(_ mnemonic: String) -> String {
         mnemonic
+            .decomposedStringWithCompatibilityMapping
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
             .split(whereSeparator: \.isWhitespace)
@@ -65,12 +68,16 @@ public enum Bip39 {
     }
 
     public static func validate(_ mnemonic: String) -> Bool {
-        (try? mnemonicToEntropy(normalize(mnemonic))) != nil
+        guard isSafeMnemonicInput(mnemonic) else { return false }
+        return (try? mnemonicToEntropy(normalize(mnemonic))) != nil
     }
 
     public static func mnemonicToEntropy(_ mnemonic: String) throws -> Data {
+        guard isSafeMnemonicInput(mnemonic) else { throw WalletError.invalidMnemonic }
         let words = normalize(mnemonic).split(separator: " ").map(String.init)
-        guard words.count == 12 else { throw WalletError.invalidMnemonic }
+        guard allowedWordCounts.contains(words.count) else { throw WalletError.invalidMnemonic }
+        let checksumBits = words.count / 3
+        let entropyBytes = (words.count * 11 - checksumBits) / 8
         var bits = 0
         var bitCount = 0
         var entropy = Data()
@@ -78,23 +85,37 @@ public enum Bip39 {
             guard let index = indexByWord[word] else { throw WalletError.invalidMnemonic }
             bits = (bits << 11) | index
             bitCount += 11
-            while bitCount >= 8 && entropy.count < 16 {
+            while bitCount >= 8 && entropy.count < entropyBytes {
                 bitCount -= 8
                 entropy.append(UInt8((bits >> bitCount) & 0xff))
             }
         }
-        guard entropy.count == 16, bitCount == 4 else { throw WalletError.invalidMnemonic }
-        let checksum = bits & 0x0f
-        let expected = Int(Hashes.sha256(entropy)[0] >> 4)
+        guard entropy.count == entropyBytes, bitCount == checksumBits else { throw WalletError.invalidMnemonic }
+        let checksum = bits & ((1 << checksumBits) - 1)
+        let expected = Int(Hashes.sha256(entropy)[0]) >> (8 - checksumBits)
         guard checksum == expected else { throw WalletError.invalidMnemonic }
         return entropy
     }
 
     public static func mnemonicToSeed(_ mnemonic: String, passphrase: String = "") throws -> Data {
-        let normalized = normalize(mnemonic)
+        guard isSafeMnemonicInput(mnemonic) else { throw WalletError.invalidMnemonic }
+        let normalized = normalize(mnemonic).decomposedStringWithCompatibilityMapping
         _ = try mnemonicToEntropy(normalized)
         let password = Data(normalized.utf8)
-        let salt = Data(("mnemonic" + passphrase).utf8)
+        let normalizedPassphrase = passphrase.decomposedStringWithCompatibilityMapping
+        let salt = Data(("mnemonic" + normalizedPassphrase).utf8)
         return Hashes.pbkdf2HMACSHA512(password: password, salt: salt, iterations: 2048, dkLen: 64)
+    }
+
+    private static func isSafeMnemonicInput(_ mnemonic: String) -> Bool {
+        guard mnemonic.count <= 2048 else { return false }
+        for scalar in mnemonic.unicodeScalars {
+            let value = scalar.value
+            if value == 0x7F { return false }
+            if value < 0x20 && value != 0x09 && value != 0x0A && value != 0x0D {
+                return false
+            }
+        }
+        return true
     }
 }

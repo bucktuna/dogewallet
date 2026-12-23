@@ -45,4 +45,42 @@ class CoinSelectionTest {
         assertEquals(Amount.estimateFee(1, 1), plan.feeKoinu)
         assertEquals(3_000_000_000L - plan.feeKoinu, plan.amountKoinu)
     }
+
+    @Test
+    fun sendMaxSkipsDustUtxosAndKeepsEconomicalOnes() {
+        assertEquals(148_000L, CoinSelection.MARGINAL_P2PKH_INPUT_COST_KOINU)
+        val economical = Utxo("aa".repeat(32), 0, 3_000_000_000L)
+        val justEconomical = Utxo("bb".repeat(32), 1, 148_001L)
+        val atThreshold = Utxo("cc".repeat(32), 0, 148_000L)
+        val dust = Utxo("dd".repeat(32), 0, 100_000L)
+        val plan = CoinSelection.plan(
+            listOf(economical, justEconomical, atThreshold, dust),
+            null,
+            true,
+            script,
+            script,
+        )
+        assertEquals(setOf(economical.txid, justEconomical.txid), plan.selected.map { it.txid }.toSet())
+        assertEquals(true, plan.selected.none { it.valueKoinu <= 148_000L })
+        val sweptFee = Amount.estimateFee(4, 1)
+        val sweptPayout = 3_000_000_000L + 148_001L + 148_000L + 100_000L - sweptFee
+        assertEquals(true, plan.amountKoinu > sweptPayout)
+    }
+
+    @Test
+    fun sendMaxWithOnlyDustUtxosFailsInsufficientFunds() {
+        val error = assertThrows(IllegalStateException::class.java) {
+            CoinSelection.plan(
+                listOf(
+                    Utxo("11".repeat(32), 0, 100_000L),
+                    Utxo("22".repeat(32), 1, 148_000L),
+                ),
+                null,
+                true,
+                script,
+                script,
+            )
+        }
+        assertEquals("insufficient funds", error.message)
+    }
 }
