@@ -86,6 +86,7 @@ import app.dogewallet.core.DogecoinNetwork
 import app.dogewallet.core.RevealSession
 import app.dogewallet.core.RevealSessionMachine
 import app.dogewallet.core.SendPreview
+import com.google.common.util.concurrent.ListenableFuture
 import java.util.concurrent.Executors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -779,35 +780,40 @@ private fun QrCamera(onCode: (String) -> Unit, onError: (String) -> Unit) {
     DisposableEffect(lifecycleOwner) {
         val analysisExecutor = Executors.newSingleThreadExecutor()
         val mainExecutor = ContextCompat.getMainExecutor(context)
-        val providerFuture = ProcessCameraProvider.getInstance(context)
-        val bindCamera = Runnable {
-            try {
-                val provider = providerFuture.get()
-                val preview = Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
-                val analysis = ImageAnalysis.Builder()
-                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                    .build()
-                    .also { useCase ->
-                        useCase.setAnalyzer(analysisExecutor, QrAnalyzer { code ->
-                            mainExecutor.execute { currentOnCode(code) }
-                        })
-                    }
-                provider.unbindAll()
-                provider.bindToLifecycle(
-                    lifecycleOwner,
-                    CameraSelector.DEFAULT_BACK_CAMERA,
-                    preview,
-                    analysis,
-                )
-            } catch (_: Exception) {
-                currentOnError("Could not start the camera.")
+        var providerFuture: ListenableFuture<ProcessCameraProvider>? = null
+        try {
+            providerFuture = ProcessCameraProvider.getInstance(context)
+            val bindCamera = Runnable {
+                try {
+                    val provider = providerFuture?.get() ?: return@Runnable
+                    val preview = Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
+                    val analysis = ImageAnalysis.Builder()
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .build()
+                        .also { useCase ->
+                            useCase.setAnalyzer(analysisExecutor, QrAnalyzer { code ->
+                                mainExecutor.execute { currentOnCode(code) }
+                            })
+                        }
+                    provider.unbindAll()
+                    provider.bindToLifecycle(
+                        lifecycleOwner,
+                        CameraSelector.DEFAULT_BACK_CAMERA,
+                        preview,
+                        analysis,
+                    )
+                } catch (_: Throwable) {
+                    currentOnError("Could not start the camera.")
+                }
             }
+            providerFuture.addListener(bindCamera, mainExecutor)
+        } catch (_: Throwable) {
+            currentOnError("Could not start the camera.")
         }
-        providerFuture.addListener(bindCamera, mainExecutor)
         onDispose {
             try {
-                providerFuture.get().unbindAll()
-            } catch (_: Exception) {
+                providerFuture?.get()?.unbindAll()
+            } catch (_: Throwable) {
             }
             analysisExecutor.shutdown()
         }
