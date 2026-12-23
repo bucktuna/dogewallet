@@ -115,21 +115,23 @@ public enum DogecoinAddress {
         "dogecoin:\(address)"
     }
 
-    public static func outputScript(_ decoded: DecodedAddress) -> Data {
+    public static func outputScript(_ decoded: DecodedAddress) throws -> Data {
         switch decoded.type {
-        case .p2pkh: return p2pkhScript(hash160: decoded.hash160)
-        case .p2sh: return p2shScript(hash160: decoded.hash160)
+        case .p2pkh: return try p2pkhScript(hash160: decoded.hash160)
+        case .p2sh: return try p2shScript(hash160: decoded.hash160)
         }
     }
 
-    public static func p2pkhScript(hash160: Data) -> Data {
+    public static func p2pkhScript(hash160: Data) throws -> Data {
+        guard hash160.count == 20 else { throw WalletError.invalidAddress }
         var script = Data([0x76, 0xa9, 0x14])
         script.append(hash160)
         script.append(contentsOf: [0x88, 0xac])
         return script
     }
 
-    public static func p2shScript(hash160: Data) -> Data {
+    public static func p2shScript(hash160: Data) throws -> Data {
+        guard hash160.count == 20 else { throw WalletError.invalidAddress }
         var script = Data([0xa9, 0x14])
         script.append(hash160)
         script.append(0x87)

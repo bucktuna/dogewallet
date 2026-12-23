@@ -16,6 +16,8 @@ public struct ParsedTransaction: Equatable {
 }
 
 public enum TransactionParser {
+    public static let maxScriptSize = 10_000
+
     public static func txid(rawHex: String) throws -> String {
         let raw = try decodeRaw(rawHex)
         return Hex.encode(Data(Hashes.hash256(raw).reversed()))
@@ -29,7 +31,7 @@ public enum TransactionParser {
     public static func parse(raw: Data) throws -> ParsedTransaction {
         var reader = ByteReader(bytes: [UInt8](raw))
         let version = Int32(bitPattern: try reader.readUInt32())
-        if reader.remaining >= 2, reader.peek() == 0x00 {
+        if reader.remaining > 0, reader.peek() == 0x00 {
             throw WalletError.invalidTransaction
         }
         let inputCount = try reader.readVarInt()
@@ -40,7 +42,7 @@ public enum TransactionParser {
             let prev = try reader.read(32)
             let vout = try reader.readUInt32()
             let scriptLen = try reader.readVarInt()
-            guard scriptLen <= 10_000 else { throw WalletError.invalidTransaction }
+            guard scriptLen <= maxScriptSize else { throw WalletError.invalidTransaction }
             let scriptSig = Data(try reader.read(Int(scriptLen)))
             let sequence = try reader.readUInt32()
             inputs.append(
@@ -60,7 +62,7 @@ public enum TransactionParser {
             let value = try reader.readInt64()
             guard value >= 0, value <= Amount.maxMoneyKoinu else { throw WalletError.invalidTransaction }
             let scriptLen = try reader.readVarInt()
-            guard scriptLen <= 10_000 else { throw WalletError.invalidTransaction }
+            guard scriptLen <= maxScriptSize else { throw WalletError.invalidTransaction }
             let script = Data(try reader.read(Int(scriptLen)))
             outputs.append(TxOutput(valueKoinu: value, scriptPubKey: script))
         }

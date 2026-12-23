@@ -45,7 +45,7 @@ final class InputGuardTests: XCTestCase {
 
     func testTransactionBuilderRejectsEmptyAndInvalidOutputs() throws {
         let account = try WalletFactory.account(from: mnemonic, network: .mainnet)
-        let script = DogecoinAddress.p2pkhScript(hash160: Hashes.hash160(account.publicKeyCompressed))
+        let script = try DogecoinAddress.p2pkhScript(hash160: Hashes.hash160(account.publicKeyCompressed))
         let input = UnsignedInput(
             txid: String(repeating: "11", count: 32),
             vout: 0,

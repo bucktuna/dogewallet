@@ -80,7 +80,7 @@ final class TestVectorsTests: XCTestCase {
         let main = try DogecoinAddress.decode("A8ponoq5Vh7vL8RH5G8dqDyAzXc3iQD2CD", expected: .mainnet)
         XCTAssertEqual(main.type, .p2sh)
         XCTAssertEqual(main.hash160, hash)
-        XCTAssertEqual(Hex.encode(DogecoinAddress.outputScript(main)), "a914b3c525e11ae170eed4d54b62130f920c0cf6658587")
+        XCTAssertEqual(Hex.encode(try DogecoinAddress.outputScript(main)), "a914b3c525e11ae170eed4d54b62130f920c0cf6658587")
         XCTAssertTrue(DogecoinAddress.isValid("A8ponoq5Vh7vL8RH5G8dqDyAzXc3iQD2CD", network: .mainnet))
         XCTAssertFalse(DogecoinAddress.isValid("A8ponoq5Vh7vL8RH5G8dqDyAzXc3iQD2CD", network: .testnet))
 
@@ -106,7 +106,7 @@ final class TestVectorsTests: XCTestCase {
         )
         let signed = try SpendService.sign(account: account, preview: preview)
         let decoded = try DogecoinAddress.decode(recipient, expected: .mainnet)
-        XCTAssertTrue(signed.rawHex.contains(Hex.encode(DogecoinAddress.outputScript(decoded))))
+        XCTAssertTrue(signed.rawHex.contains(Hex.encode(try DogecoinAddress.outputScript(decoded))))
     }
 
     func testCoinSelectionDiscardsDustChange() throws {
@@ -133,9 +133,9 @@ final class TestVectorsTests: XCTestCase {
         XCTAssertEqual(account.address, node["address"] as? String)
 
         let tx = try XCTUnwrap(node["signed_transaction"] as? [String: Any])
-        let senderScript = DogecoinAddress.p2pkhScript(hash160: try Hex.decode(node["hash160_hex"] as! String))
+        let senderScript = try DogecoinAddress.p2pkhScript(hash160: try Hex.decode(node["hash160_hex"] as! String))
         let recipient = try DogecoinAddress.decode(tx["recipient_address"] as! String, expected: network)
-        let recipientScript = DogecoinAddress.p2pkhScript(hash160: recipient.hash160)
+        let recipientScript = try DogecoinAddress.p2pkhScript(hash160: recipient.hash160)
         let inputs = [
             UnsignedInput(
                 txid: tx["prev_txid"] as! String,

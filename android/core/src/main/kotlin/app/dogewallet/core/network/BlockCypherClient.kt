@@ -39,7 +39,8 @@ class BlockCypherClient(
             for (element in refs) {
                 val ref = element.asJsonObject
                 if (ref.bool("spent")) continue
-                if (ref.has("confirmations") && ref.int("confirmations") <= 0) continue
+                if (!ref.has("confirmations") || ref.get("confirmations").isJsonNull) continue
+                if (ref.int("confirmations") < 1) continue
                 val utxo = Utxo(
                     txid = ref.string("tx_hash"),
                     vout = ref.int("tx_output_n"),
@@ -91,29 +92,51 @@ class BlockCypherClient(
     }
 
     private fun historyItems(array: JsonArray, unconfirmed: Boolean): List<HistoryItem> {
-        val items = mutableListOf<HistoryItem>()
+        data class Acc(
+            val txid: String,
+            var amountKoinu: Long,
+            var confirmations: Int,
+            var timestampEpochSeconds: Long?,
+        )
+        val byTxid = linkedMapOf<String, Acc>()
         for (element in array) {
             val ref = element.asJsonObject
+            val txid = ref.string("tx_hash")
+            val key = txid.lowercase()
             val inputN = if (ref.has("tx_input_n")) ref.int("tx_input_n") else -1
             val incoming = inputN < 0
             val value = ref.long("value")
             app.dogewallet.core.Amount.requireMoneyRange(value)
+            val delta = if (incoming) value else app.dogewallet.core.Amount.subtract(0, value)
+            val confirmations = if (unconfirmed) 0 else ref.int("confirmations")
             val confirmedAt = ref.optString("confirmed")
             val ts = confirmedAt?.let { runCatching { Instant.parse(it).epochSecond }.getOrNull() }
-            items.add(
-                HistoryItem(
-                    txid = ref.string("tx_hash"),
-                    amountKoinu = if (incoming) value else app.dogewallet.core.Amount.subtract(0, value),
-                    confirmations = if (unconfirmed) 0 else ref.int("confirmations"),
-                    timestampEpochSeconds = ts,
-                    incoming = incoming,
-                )
+            val existing = byTxid[key]
+            if (existing == null) {
+                byTxid[key] = Acc(txid, delta, confirmations, ts)
+            } else {
+                existing.amountKoinu = app.dogewallet.core.Amount.add(existing.amountKoinu, delta)
+                if (confirmations > existing.confirmations) {
+                    existing.confirmations = confirmations
+                }
+                if (existing.timestampEpochSeconds == null) {
+                    existing.timestampEpochSeconds = ts
+                }
+            }
+        }
+        return byTxid.values.map { acc ->
+            HistoryItem(
+                txid = acc.txid,
+                amountKoinu = acc.amountKoinu,
+                confirmations = acc.confirmations,
+                timestampEpochSeconds = acc.timestampEpochSeconds,
+                incoming = acc.amountKoinu >= 0,
             )
         }
-        return items
     }
 
     override fun getRawTransactionHex(txid: String): String {
+        require(app.dogewallet.core.Outpoint.isValidTxid(txid)) { "txid must be 32-byte hex" }
         val json = JsonParser.parseString(transport.get("$baseUrl/txs/$txid?includeHex=true")).asJsonObject
         return json.optString("hex") ?: error("previous transaction hex is missing")
     }

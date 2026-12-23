@@ -29,7 +29,7 @@ final class ValidationHardeningTests: XCTestCase {
             )
         )
         let account = try WalletFactory.account(from: mnemonic, network: .mainnet)
-        let changeScript = DogecoinAddress.p2pkhScript(hash160: Hashes.hash160(account.publicKeyCompressed))
+        let changeScript = try DogecoinAddress.p2pkhScript(hash160: Hashes.hash160(account.publicKeyCompressed))
         XCTAssertThrowsError(
             try DogecoinTransaction.buildAndSign(
                 inputs: [UnsignedInput(txid: txid, vout: -1, valueKoinu: 2_000_000_000, scriptPubKey: changeScript)],

@@ -34,6 +34,9 @@ public enum Bip32 {
             let hardenedFlag = part.hasSuffix("'") || part.hasSuffix("h") || part.hasSuffix("H")
             let trimmed = part.trimmingCharacters(in: CharacterSet(charactersIn: "'hH"))
             guard let index = UInt32(trimmed) else { throw WalletError.signingFailed }
+            if !hardenedFlag {
+                guard index < hardened else { throw WalletError.invalidDerivationIndex }
+            }
             let next = try ckdPriv(parent: node, index: hardenedFlag ? (index | hardened) : index)
             node.wipe()
             node = next

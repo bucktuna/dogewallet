@@ -39,6 +39,7 @@ public enum WalletError: Error, LocalizedError, Equatable {
     case duplicateOutpoint
     case invalidOutpoint
     case invalidDerivationIndex
+    case previewFeeMismatch
     case malformedBroadcastTxid
     case broadcastTxidMismatch(server: String, local: String)
     case network(String)
@@ -60,6 +61,7 @@ public enum WalletError: Error, LocalizedError, Equatable {
         case .duplicateOutpoint: return "The same transaction output was listed more than once."
         case .invalidOutpoint: return "A transaction outpoint is invalid."
         case .invalidDerivationIndex: return "BIP44 change or address index is invalid."
+        case .previewFeeMismatch: return "The signed transaction fee does not match the preview."
         case .malformedBroadcastTxid: return "Broadcast response txid is malformed."
         case .broadcastTxidMismatch(let server, let local):
             return "Broadcast txid mismatch: server returned \(server), local signed txid is \(local)."

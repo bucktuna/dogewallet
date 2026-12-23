@@ -80,8 +80,8 @@ final class ExplorerQuirkTests: XCTestCase {
         }
         """
         let transport = RoutingTransport(routes: [
-            "before=110": Data(page2.utf8),
-            "before=80": Data(stalled.utf8),
+            "before=111": Data(page2.utf8),
+            "before=81": Data(stalled.utf8),
             "/addrs/": Data(page1.utf8),
         ])
         let client = BlockCypherClient(baseURL: "https://api.blockcypher.com/v1/doge/main", transport: transport)
@@ -94,8 +94,8 @@ final class ExplorerQuirkTests: XCTestCase {
             String(repeating: "dd", count: 32),
         ])
         XCTAssertEqual(history[0].confirmations, 0)
-        XCTAssertTrue(transport.requested.contains { $0.contains("before=110") })
-        XCTAssertTrue(transport.requested.contains { $0.contains("before=80") })
+        XCTAssertTrue(transport.requested.contains { $0.contains("before=111") })
+        XCTAssertTrue(transport.requested.contains { $0.contains("before=81") })
 
         transport.requested.removeAll()
         let utxos = try await client.getUTXOs(address: address)
@@ -108,13 +108,75 @@ final class ExplorerQuirkTests: XCTestCase {
         XCTAssertFalse(utxos.contains { $0.txid.lowercased() == mempoolTxid })
     }
 
+    func testEsploraHistoryAcceptsNullBlockTime() async throws {
+        let json = """
+        [{"txid":"\(confirmedTxid)","vin":[],"vout":[{"scriptpubkey_address":"\(address)","value":100000000}],"status":{"confirmed":false,"block_time":null}}]
+        """
+        let client = EsploraClient(
+            baseURL: "https://example.com",
+            transport: RoutingTransport(routes: [
+                "/txs/mempool": Data("[]".utf8),
+                "/txs": Data(json.utf8),
+            ])
+        )
+        let history = try await client.getHistory(address: address)
+        XCTAssertEqual(history.count, 1)
+        XCTAssertEqual(history[0].txid, confirmedTxid)
+        XCTAssertNil(history[0].timestampEpochSeconds)
+    }
+
+    func testBlockCypherUtxosRequirePositiveConfirmations() async throws {
+        let json = """
+        {
+          "hasMore": false,
+          "txrefs": [
+            {"tx_hash":"\(confirmedTxid)","value":100000000,"confirmations":3,"block_height":120,"tx_output_n":0,"spent":false},
+            {"tx_hash":"\(mempoolTxid)","value":200000000,"block_height":120,"tx_output_n":1,"spent":false},
+            {"tx_hash":"\(sharedTxid)","value":300000000,"confirmations":null,"block_height":120,"tx_output_n":2,"spent":false},
+            {"tx_hash":"\(String(repeating: "dd", count: 32))","value":400000000,"confirmations":0,"block_height":120,"tx_output_n":3,"spent":false}
+          ]
+        }
+        """
+        let client = BlockCypherClient(
+            baseURL: "https://api.blockcypher.com/v1/doge/main",
+            transport: RoutingTransport(routes: ["/addrs/": Data(json.utf8)])
+        )
+        let utxos = try await client.getUTXOs(address: address)
+        XCTAssertEqual(utxos.map(\.txid), [confirmedTxid])
+    }
+
+    func testBlockCypherHistoryAggregatesSameTxidDeltas() async throws {
+        let json = """
+        {
+          "hasMore": false,
+          "txrefs": [
+            {"tx_hash":"\(confirmedTxid)","value":500000000,"confirmations":3,"block_height":120,"tx_input_n":0},
+            {"tx_hash":"\(confirmedTxid.uppercased())","value":200000000,"confirmations":3,"block_height":120,"tx_output_n":1}
+          ]
+        }
+        """
+        let client = BlockCypherClient(
+            baseURL: "https://api.blockcypher.com/v1/doge/main",
+            transport: RoutingTransport(routes: ["/addrs/": Data(json.utf8)])
+        )
+        let history = try await client.getHistory(address: address)
+        XCTAssertEqual(history.count, 1)
+        XCTAssertEqual(history[0].id, confirmedTxid)
+        XCTAssertEqual(history[0].amountKoinu, -300_000_000)
+        XCTAssertFalse(history[0].incoming)
+    }
+
     func testBlockCypherPaginationCursorStopsWhenHeightDoesNotDecrease() throws {
         XCTAssertEqual(
             BlockCypherPaging.nextBefore(hasMore: true, pagesFetched: 1, lowestBlockHeight: 110, previousLowest: nil),
-            110
+            111
         )
         XCTAssertNil(
             BlockCypherPaging.nextBefore(hasMore: true, pagesFetched: 2, lowestBlockHeight: 110, previousLowest: 110)
+        )
+        XCTAssertEqual(
+            BlockCypherPaging.nextBefore(hasMore: true, pagesFetched: 2, lowestBlockHeight: 80, previousLowest: 110),
+            81
         )
         XCTAssertNil(
             BlockCypherPaging.nextBefore(hasMore: true, pagesFetched: 5, lowestBlockHeight: 50, previousLowest: 80)

@@ -1,8 +1,8 @@
 import Foundation
 
 public enum UtxoVerifier {
-    public static func expectedP2PKHScript(account: WalletAccount) -> Data {
-        DogecoinAddress.p2pkhScript(hash160: Hashes.hash160(account.publicKeyCompressed))
+    public static func expectedP2PKHScript(account: WalletAccount) throws -> Data {
+        try DogecoinAddress.p2pkhScript(hash160: Hashes.hash160(account.publicKeyCompressed))
     }
 
     public static func verifyReportedScript(_ utxo: UTXO, expectedScript: Data) throws {

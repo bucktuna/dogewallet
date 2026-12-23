@@ -175,7 +175,7 @@ final class AppModel: ObservableObject {
         defer { isPreparingSend = false }
         let client = try NetworkClientFactory.create(baseURL: apiBaseURL)
         let utxos = try await client.getUTXOs(address: account.address)
-        let expectedScript = UtxoVerifier.expectedP2PKHScript(account: account)
+        let expectedScript = try UtxoVerifier.expectedP2PKHScript(account: account)
         for utxo in utxos {
             try UtxoVerifier.verifyReportedScript(utxo, expectedScript: expectedScript)
         }
@@ -202,7 +202,7 @@ final class AppModel: ObservableObject {
         let client = try NetworkClientFactory.create(baseURL: apiBaseURL)
         try await UtxoVerifier.verifySelected(
             preview.plan.selected,
-            expectedScript: UtxoVerifier.expectedP2PKHScript(account: account)
+            expectedScript: try UtxoVerifier.expectedP2PKHScript(account: account)
         ) { txid in
             try await client.getRawTransactionHex(txid: txid)
         }

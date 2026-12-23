@@ -58,6 +58,19 @@ class DeviceAuthTest {
     }
 
     @Test
+    fun api30AuthenticatorsPreferStrongBiometricsOrDeviceCredential() {
+        val allowed = DeviceAuth.api30AllowedAuthenticators()
+        assertEquals(
+            DeviceAuth.AUTH_BIOMETRIC_STRONG or DeviceAuth.AUTH_DEVICE_CREDENTIAL,
+            allowed,
+        )
+        assertEquals(0, allowed and DeviceAuth.AUTH_BIOMETRIC_WEAK and DeviceAuth.AUTH_BIOMETRIC_STRONG.inv())
+        assertTrue(allowed and DeviceAuth.AUTH_BIOMETRIC_STRONG != 0)
+        assertTrue(allowed and DeviceAuth.AUTH_DEVICE_CREDENTIAL != 0)
+        assertEquals(0, allowed and (DeviceAuth.AUTH_BIOMETRIC_WEAK xor DeviceAuth.AUTH_BIOMETRIC_STRONG))
+    }
+
+    @Test
     fun errorMessagesCoverCancelLockoutAndMissingCredential() {
         assertTrue(DeviceAuth.errorMessage(DeviceAuth.ERROR_USER_CANCELED, "canceled").contains("canceled"))
         assertTrue(DeviceAuth.errorMessage(DeviceAuth.ERROR_CANCELED, "").contains("canceled"))

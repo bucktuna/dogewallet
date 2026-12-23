@@ -23,7 +23,7 @@ android/app                     Jetpack Compose app
 
 Both apps share the same flows and the same money rules:
 
-1. **Onboarding** — create a new 12-word BIP39 wallet and confirm the backup, or import an existing phrase.
+1. **Onboarding** — create a new 12-word BIP39 wallet and confirm the backup, or import an existing 12–24 word phrase.
 2. **Home** — DOGE balance, Send, Receive, and recent activity with pull-to-refresh.
 3. **Receive** — QR code of the bare Dogecoin address (`D…` / `n…`) and one-tap copy.
 4. **Send** — paste or scan a recipient as a bare address, a `dogecoin:` BIP21 URI, or a `dogecoin://` URI (optional `?amount=` plus `label` / `message`), enter an amount or Max, preview the fee, sign locally, broadcast, and show the txid. Sends work to P2PKH (`D…` / `n…`) and P2SH (`9…` / `A…` / `2…`) addresses.
@@ -51,16 +51,16 @@ Dogewallet currently uses a single static address for receives and change. Anyon
 
 ## Security model
 
-- The 12-word mnemonic is the only secret stored on device.
+- Creating a wallet generates a 12-word recovery phrase. Import accepts a 12–24 word BIP39 phrase. The recovery phrase is the only secret stored on device.
 - **iOS:** Keychain item with `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`, plus user-presence access control when the device supports it.
-- **Android:** AES-256 key in the Android Keystore, mnemonic in EncryptedSharedPreferences.
+- **Android:** AES-256-GCM encryption with a key held in the Android Keystore. The ciphertext is stored in app-private SharedPreferences.
 - If a wallet exists, Dogewallet starts locked and asks for Face ID, Touch ID, fingerprint, PIN, pattern, or the device passcode before showing the address, balance, or history. The app locks again when it moves to the background.
 - Sending, changing the API URL, wiping the wallet, and revealing the recovery phrase each require a fresh biometric or device-credential check. If the device has no screen lock or biometric enrolled, Dogewallet shows an error and does not bypass the gate.
 - Transactions are built and signed locally with RFC6979 deterministic ECDSA, canonical low-S DER, and `SIGHASH_ALL`.
 - Before signing, the wallet fetches each selected previous transaction, checks that its hash matches the UTXO txid, and confirms the output value and P2PKH script. A mismatch fails closed.
 - Signed fees are capped at **100 DOGE**. The Send confirmation screen warns when a fee is at least **1 DOGE** or above **10 DOGE/kB**.
 - Wipe deletes the on-device secret. Restore is possible only from the written backup.
-- Android backup is disabled (`allowBackup=false`).
+- Android backup and device transfer are disabled (`allowBackup=false`, `dataExtractionRules`).
 
 This is client-side wallet software. Treat a phone with a funded wallet like cash.
 

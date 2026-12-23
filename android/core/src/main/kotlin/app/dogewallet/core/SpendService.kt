@@ -58,6 +58,7 @@ object SpendService {
             publicKeyCompressed = account.publicKeyCompressed,
         )
         Amount.requireFeeWithinCap(signed.feeKoinu)
+        require(signed.feeKoinu == preview.feeKoinu) { "signed fee does not match the preview" }
         return signed
     }
 }

@@ -3,6 +3,11 @@ package app.dogewallet.core
 object DeviceAuth {
     const val BIOMETRIC_SUCCESS = 0
     const val API_R = 30
+    const val AUTH_BIOMETRIC_STRONG = 0x0000000F
+    const val AUTH_BIOMETRIC_WEAK = 0x000000FF
+    const val AUTH_DEVICE_CREDENTIAL = 0x00008000
+
+    fun api30AllowedAuthenticators(): Int = AUTH_BIOMETRIC_STRONG or AUTH_DEVICE_CREDENTIAL
 
     const val ERROR_HW_UNAVAILABLE = 1
     const val ERROR_UNABLE_TO_PROCESS = 2

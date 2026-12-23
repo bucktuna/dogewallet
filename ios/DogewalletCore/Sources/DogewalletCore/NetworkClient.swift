@@ -9,11 +9,13 @@ import FoundationNetworking
 public struct WalletBalance: Equatable, Sendable {
     public var confirmedKoinu: Int64
     public var unconfirmedKoinu: Int64
-    public var totalKoinu: Int64 { confirmedKoinu + unconfirmedKoinu }
+    public var totalKoinu: Int64 {
+        (try? Amount.add(confirmedKoinu, unconfirmedKoinu)) ?? Int64.max
+    }
 }
 
 public struct HistoryItem: Equatable, Identifiable, Sendable {
-    public var id: String { txid + ":" + String(amountKoinu) }
+    public var id: String { txid.lowercased() }
     public var txid: String
     public var amountKoinu: Int64
     public var confirmations: Int
@@ -26,8 +28,29 @@ public protocol HTTPTransport: Sendable {
     func post(url: URL, body: Data, contentType: String) async throws -> Data
 }
 
+public final class RedirectBlockingSessionDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    public func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+}
+
 public struct URLSessionTransport: HTTPTransport {
     public init() {}
+
+    private static let redirectDelegate = RedirectBlockingSessionDelegate()
+    private static let session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 20
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieAcceptPolicy = .never
+        return URLSession(configuration: configuration, delegate: redirectDelegate, delegateQueue: nil)
+    }()
 
     public func get(url: URL) async throws -> Data {
         _ = try ApiURL.requireHttps(url.absoluteString)
@@ -50,12 +73,12 @@ public struct URLSessionTransport: HTTPTransport {
 
     private static func fetch(_ request: URLRequest) async throws -> Data {
         #if canImport(FoundationNetworking)
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await session.data(for: request)
         try check(response)
         try HTTPResponseLimit.requireBody(data)
         return data
         #else
-        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        let (bytes, response) = try await session.bytes(for: request)
         try check(response)
         var data = Data()
         if let http = response as? HTTPURLResponse, http.expectedContentLength > 0 {
@@ -131,7 +154,10 @@ public struct BlockCypherClient: DogecoinNetworkClient {
             let refs = json["txrefs"] as? [[String: Any]] ?? []
             for ref in refs {
                 if (ref["spent"] as? Bool) == true { continue }
-                if ref["confirmations"] != nil, try strictInt(ref["confirmations"], field: "confirmations") <= 0 {
+                guard let confirmationsValue = ref["confirmations"], !(confirmationsValue is NSNull) else {
+                    continue
+                }
+                if try strictInt(confirmationsValue, field: "confirmations") < 1 {
                     continue
                 }
                 guard let txid = ref["tx_hash"] as? String else {
@@ -193,31 +219,45 @@ public struct BlockCypherClient: DogecoinNetworkClient {
     }
 
     private func historyItems(_ refs: [[String: Any]], unconfirmed: Bool) throws -> [HistoryItem] {
-        var items: [HistoryItem] = []
+        var order: [String] = []
+        var byTxid: [String: HistoryItem] = [:]
         for ref in refs {
             guard let txid = ref["tx_hash"] as? String else { continue }
+            let key = txid.lowercased()
             let inputN = ref["tx_input_n"] == nil ? -1 : try strictInt(ref["tx_input_n"], field: "tx_input_n")
             let incoming = inputN < 0
             let value = try strictInt64(ref["value"], field: "value")
             try Amount.requireMoneyRange(value)
+            let delta = incoming ? value : try Amount.subtract(0, value)
             var ts: Int64?
             if let confirmed = ref["confirmed"] as? String {
                 ts = ISO8601DateFormatter().date(from: confirmed).map { Int64($0.timeIntervalSince1970) }
             }
-            items.append(
-                HistoryItem(
+            let confirmations = unconfirmed ? 0 : try strictInt(ref["confirmations"], field: "confirmations")
+            if var existing = byTxid[key] {
+                existing.amountKoinu = try Amount.add(existing.amountKoinu, delta)
+                existing.incoming = existing.amountKoinu >= 0
+                existing.confirmations = max(existing.confirmations, confirmations)
+                if existing.timestampEpochSeconds == nil {
+                    existing.timestampEpochSeconds = ts
+                }
+                byTxid[key] = existing
+            } else {
+                order.append(key)
+                byTxid[key] = HistoryItem(
                     txid: txid,
-                    amountKoinu: incoming ? value : try Amount.subtract(0, value),
-                    confirmations: unconfirmed ? 0 : try strictInt(ref["confirmations"], field: "confirmations"),
+                    amountKoinu: delta,
+                    confirmations: confirmations,
                     timestampEpochSeconds: ts,
-                    incoming: incoming
+                    incoming: delta >= 0
                 )
-            )
+            }
         }
-        return items
+        return order.compactMap { byTxid[$0] }
     }
 
     public func getRawTransactionHex(txid: String) async throws -> String {
+        guard Outpoint.isValidTxid(txid) else { throw WalletError.invalidOutpoint }
         let json = try await jsonObject(transport.get(url: url("/txs/\(txid)?includeHex=true")))
         guard let hex = json["hex"] as? String else {
             throw WalletError.network("Previous transaction hex is missing.")
@@ -296,6 +336,7 @@ public struct EsploraClient: DogecoinNetworkClient {
     }
 
     public func getRawTransactionHex(txid: String) async throws -> String {
+        guard Outpoint.isValidTxid(txid) else { throw WalletError.invalidOutpoint }
         let data = try await transport.get(url: url("/tx/\(txid)/hex"))
         let hex = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !hex.isEmpty else { throw WalletError.network("Previous transaction hex is missing.") }
@@ -337,7 +378,7 @@ public struct EsploraClient: DogecoinNetworkClient {
         let status = tx["status"] as? [String: Any] ?? [:]
         let confirmed = status["confirmed"] as? Bool ?? false
         var timestamp: Int64?
-        if let blockTime = status["block_time"] {
+        if let blockTime = status["block_time"], !(blockTime is NSNull) {
             timestamp = try strictInt64(blockTime, field: "block_time")
         }
         return HistoryItem(

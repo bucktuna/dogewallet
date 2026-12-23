@@ -30,10 +30,12 @@ enum KeychainStore {
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
-        let attributesToUpdate: [String: Any] = [
+        var attributesToUpdate: [String: Any] = [
             kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
         ]
+        if KeychainSave.updateRewritesAccessibility {
+            attributesToUpdate[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        }
         do {
             try KeychainSave.updateThenAdd(
                 update: {
@@ -48,7 +50,7 @@ enum KeychainStore {
                         add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
                     }
                     var status = SecItemAdd(add as CFDictionary, nil)
-                    if status != errSecSuccess {
+                    if status != errSecSuccess, KeychainSave.shouldFallbackWithoutUserPresence(status) {
                         add.removeValue(forKey: kSecAttrAccessControl as String)
                         add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
                         status = SecItemAdd(add as CFDictionary, nil)
@@ -76,7 +78,15 @@ enum KeychainStore {
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let data = item as? Data, let text = String(data: data, encoding: .utf8) else {
+        guard status == errSecSuccess, var data = item as? Data else {
+            throw WalletAppError.keychain
+        }
+        defer {
+            if !data.isEmpty {
+                data.resetBytes(in: 0..<data.count)
+            }
+        }
+        guard let text = String(data: data, encoding: .utf8) else {
             throw WalletAppError.keychain
         }
         return text

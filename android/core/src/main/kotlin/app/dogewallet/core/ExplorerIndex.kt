@@ -67,7 +67,12 @@ object BlockCypherPaging {
         previousLowest: Int?,
     ): Int? {
         if (!hasMore || pagesFetched >= MAX_PAGES || lowestBlockHeight == null) return null
-        if (previousLowest != null && lowestBlockHeight >= previousLowest) return null
-        return lowestBlockHeight
+        if (lowestBlockHeight <= 0) return null
+        val next = lowestBlockHeight + 1
+        if (previousLowest != null) {
+            val previousBefore = if (previousLowest > 0) previousLowest + 1 else previousLowest
+            if (next == previousBefore || lowestBlockHeight >= previousLowest) return null
+        }
+        return next
     }
 }

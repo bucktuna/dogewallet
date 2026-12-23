@@ -39,6 +39,7 @@ class UrlConnectionTransport : HttpTransport {
     private fun request(url: String, method: String, body: String?, contentType: String?): String {
         val validated = ApiUrl.requireHttps(url)
         val connection = java.net.URI(validated).toURL().openConnection() as java.net.HttpURLConnection
+        connection.instanceFollowRedirects = HttpRedirectPolicy.FOLLOW_REDIRECTS
         connection.requestMethod = method
         connection.connectTimeout = 20_000
         connection.readTimeout = 20_000
@@ -55,11 +56,19 @@ class UrlConnectionTransport : HttpTransport {
             HttpResponseLimit.readBounded(it, connection.contentLengthLong)
         } ?: ByteArray(0)
         val text = bytes.toString(Charsets.UTF_8)
-        if (code !in 200..299) {
+        if (HttpRedirectPolicy.isRedirect(code) || code !in 200..299) {
             throw IllegalStateException("HTTP $code from wallet API")
         }
         return text
     }
+}
+
+object HttpRedirectPolicy {
+    const val FOLLOW_REDIRECTS = false
+
+    fun isRedirect(code: Int): Boolean = code in 300..399
+
+    fun isSuccess(code: Int): Boolean = !FOLLOW_REDIRECTS && code in 200..299 && !isRedirect(code)
 }
 
 object NetworkClientFactory {

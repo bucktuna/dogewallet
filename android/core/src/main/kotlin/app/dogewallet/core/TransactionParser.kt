@@ -16,6 +16,8 @@ data class ParsedTransaction(
 )
 
 object TransactionParser {
+    const val MAX_SCRIPT_SIZE = 10_000
+
     fun txid(rawHex: String): String = Hex.encode(Hashes.hash256(decodeRaw(rawHex)).reversedArray())
 
     fun parse(rawHex: String): ParsedTransaction = parse(decodeRaw(rawHex))
@@ -23,7 +25,7 @@ object TransactionParser {
     fun parse(raw: ByteArray): ParsedTransaction {
         val reader = ByteReader(raw)
         val version = reader.readUInt32().toInt()
-        if (reader.remaining >= 2 && reader.peek() == 0) {
+        if (reader.remaining > 0 && reader.peek() == 0x00) {
             error("previous transaction is malformed")
         }
         val inputCount = reader.readVarInt()
@@ -33,7 +35,7 @@ object TransactionParser {
             val prev = reader.read(32)
             val vout = reader.readUInt32()
             val scriptLen = reader.readVarInt()
-            require(scriptLen <= 10_000) { "previous transaction is malformed" }
+            require(scriptLen <= MAX_SCRIPT_SIZE) { "previous transaction is malformed" }
             val scriptSig = reader.read(scriptLen.toInt())
             val sequence = reader.readUInt32()
             inputs.add(
@@ -52,7 +54,7 @@ object TransactionParser {
             val value = reader.readInt64()
             require(value >= 0 && value <= Amount.MAX_MONEY_KOINU) { "previous transaction is malformed" }
             val scriptLen = reader.readVarInt()
-            require(scriptLen <= 10_000) { "previous transaction is malformed" }
+            require(scriptLen <= MAX_SCRIPT_SIZE) { "previous transaction is malformed" }
             outputs.add(TxOutput(value, reader.read(scriptLen.toInt())))
         }
         val lockTime = reader.readUInt32()

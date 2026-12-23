@@ -87,13 +87,31 @@ public enum WalletFactory {
 }
 
 public struct SendPreview: Equatable {
-    public var recipient: String
-    public var amountKoinu: Int64
-    public var feeKoinu: Int64
-    public var changeKoinu: Int64
-    public var sendMax: Bool
-    public var plan: SpendPlan
-    public var highFeeWarning: Bool
+    public let recipient: String
+    public let amountKoinu: Int64
+    public let feeKoinu: Int64
+    public let changeKoinu: Int64
+    public let sendMax: Bool
+    public let plan: SpendPlan
+    public let highFeeWarning: Bool
+
+    public init(
+        recipient: String,
+        amountKoinu: Int64,
+        feeKoinu: Int64,
+        changeKoinu: Int64,
+        sendMax: Bool,
+        plan: SpendPlan,
+        highFeeWarning: Bool
+    ) {
+        self.recipient = recipient
+        self.amountKoinu = amountKoinu
+        self.feeKoinu = feeKoinu
+        self.changeKoinu = changeKoinu
+        self.sendMax = sendMax
+        self.plan = plan
+        self.highFeeWarning = highFeeWarning
+    }
 }
 
 public enum SpendService {
@@ -105,7 +123,7 @@ public enum SpendService {
         sendMax: Bool
     ) throws -> SendPreview {
         let decoded = try DogecoinAddress.decode(recipient, expected: account.network)
-        _ = DogecoinAddress.outputScript(decoded)
+        _ = try DogecoinAddress.outputScript(decoded)
         let plan = try CoinSelection.plan(utxos: utxos, amountKoinu: amountKoinu, sendMax: sendMax)
         try Amount.requireFeeWithinCap(plan.feeKoinu)
         let outputCount = plan.changeKoinu >= Amount.dustKoinu ? 2 : 1
@@ -123,8 +141,8 @@ public enum SpendService {
 
     public static func sign(account: WalletAccount, preview: SendPreview) throws -> SignedTransaction {
         let decoded = try DogecoinAddress.decode(preview.recipient, expected: account.network)
-        let recipientScript = DogecoinAddress.outputScript(decoded)
-        let changeScript = DogecoinAddress.p2pkhScript(hash160: Hashes.hash160(account.publicKeyCompressed))
+        let recipientScript = try DogecoinAddress.outputScript(decoded)
+        let changeScript = try DogecoinAddress.p2pkhScript(hash160: Hashes.hash160(account.publicKeyCompressed))
         try CoinSelection.requireUniqueOutpoints(preview.plan.selected)
         let outputs = try CoinSelection.outputs(plan: preview.plan, recipientScript: recipientScript, changeScript: changeScript)
         let inputs = preview.plan.selected.map {
@@ -139,6 +157,7 @@ public enum SpendService {
             publicKeyCompressed: account.publicKeyCompressed
         )
         try Amount.requireFeeWithinCap(signed.feeKoinu)
+        guard signed.feeKoinu == preview.feeKoinu else { throw WalletError.previewFeeMismatch }
         return signed
     }
 }

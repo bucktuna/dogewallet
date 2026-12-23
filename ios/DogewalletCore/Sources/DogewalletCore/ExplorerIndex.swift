@@ -66,7 +66,12 @@ public enum BlockCypherPaging {
         previousLowest: Int?
     ) -> Int? {
         guard hasMore, pagesFetched < maxPages, let lowest = lowestBlockHeight else { return nil }
-        if let previousLowest, lowest >= previousLowest { return nil }
-        return lowest
+        guard lowest > 0 else { return nil }
+        let next = lowest + 1
+        if let previousLowest {
+            let previousBefore = previousLowest > 0 ? previousLowest + 1 : previousLowest
+            if next == previousBefore || lowest >= previousLowest { return nil }
+        }
+        return next
     }
 }

@@ -1,6 +1,7 @@
 package app.dogewallet.core
 
 import java.math.BigInteger
+import java.security.MessageDigest
 
 object Base58 {
     private const val ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
@@ -52,7 +53,7 @@ object Base58 {
         val payload = raw.copyOfRange(0, raw.size - 4)
         val checksum = raw.copyOfRange(raw.size - 4, raw.size)
         val expected = Hashes.hash256(payload).copyOfRange(0, 4)
-        require(checksum.contentEquals(expected)) { "invalid Base58Check checksum" }
+        require(MessageDigest.isEqual(checksum, expected)) { "invalid Base58Check checksum" }
         return payload
     }
 }

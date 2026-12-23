@@ -42,6 +42,21 @@ final class KeychainSaveTests: XCTestCase {
         XCTAssertFalse(added)
     }
 
+    func testUpdateDoesNotRewriteAccessibility() {
+        XCTAssertFalse(KeychainSave.updateRewritesAccessibility)
+    }
+
+    func testAccessControlFallbackOnlyOnSimulatorOrNoPasscodeErrors() {
+        XCTAssertTrue(KeychainSave.shouldFallbackWithoutUserPresence(KeychainSave.errSecParam))
+        XCTAssertTrue(KeychainSave.shouldFallbackWithoutUserPresence(KeychainSave.errSecNotAvailable))
+        XCTAssertTrue(KeychainSave.shouldFallbackWithoutUserPresence(KeychainSave.errSecUnimplemented))
+        XCTAssertTrue(KeychainSave.shouldFallbackWithoutUserPresence(KeychainSave.errSecMissingEntitlement))
+        XCTAssertFalse(KeychainSave.shouldFallbackWithoutUserPresence(-25293))
+        XCTAssertFalse(KeychainSave.shouldFallbackWithoutUserPresence(-25299))
+        XCTAssertFalse(KeychainSave.shouldFallbackWithoutUserPresence(KeychainSave.errSecItemNotFound))
+        XCTAssertFalse(KeychainSave.shouldFallbackWithoutUserPresence(KeychainSave.errSecSuccess))
+    }
+
     func testAddFailureAfterMissingItemIsReported() {
         XCTAssertThrowsError(
             try KeychainSave.updateThenAdd(

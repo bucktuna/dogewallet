@@ -91,8 +91,8 @@ class ExplorerQuirkTest {
         """.trimIndent()
         val transport = RoutingTransport(
             mapOf(
-                "before=110" to page2,
-                "before=80" to stalled,
+                "before=111" to page2,
+                "before=81" to stalled,
                 "/addrs/" to page1,
             )
         )
@@ -103,8 +103,8 @@ class ExplorerQuirkTest {
             history.map { it.txid.lowercase() },
         )
         assertEquals(0, history[0].confirmations)
-        assertTrue(transport.requested.any { it.contains("before=110") })
-        assertTrue(transport.requested.any { it.contains("before=80") })
+        assertTrue(transport.requested.any { it.contains("before=111") })
+        assertTrue(transport.requested.any { it.contains("before=81") })
 
         transport.requested.clear()
         val utxos = client.getUtxos(address)
@@ -114,9 +114,72 @@ class ExplorerQuirkTest {
     }
 
     @Test
+    fun esploraHistoryAcceptsNullBlockTime() {
+        val json = """
+            [{"txid":"$confirmedTxid","vin":[],"vout":[{"scriptpubkey_address":"$address","value":100000000}],"status":{"confirmed":false,"block_time":null}}]
+        """.trimIndent()
+        val client = EsploraClient(
+            "https://example.com",
+            RoutingTransport(
+                mapOf(
+                    "/txs/mempool" to "[]",
+                    "/txs" to json,
+                )
+            ),
+        )
+        val history = client.getHistory(address)
+        assertEquals(1, history.size)
+        assertEquals(confirmedTxid, history[0].txid)
+        assertNull(history[0].timestampEpochSeconds)
+    }
+
+    @Test
+    fun blockCypherUtxosRequirePositiveConfirmations() {
+        val json = """
+            {
+              "hasMore": false,
+              "txrefs": [
+                {"tx_hash":"$confirmedTxid","value":100000000,"confirmations":3,"block_height":120,"tx_output_n":0,"spent":false},
+                {"tx_hash":"$mempoolTxid","value":200000000,"block_height":120,"tx_output_n":1,"spent":false},
+                {"tx_hash":"$sharedTxid","value":300000000,"confirmations":null,"block_height":120,"tx_output_n":2,"spent":false},
+                {"tx_hash":"${"dd".repeat(32)}","value":400000000,"confirmations":0,"block_height":120,"tx_output_n":3,"spent":false}
+              ]
+            }
+        """.trimIndent()
+        val client = BlockCypherClient(
+            "https://api.blockcypher.com/v1/doge/main",
+            RoutingTransport(mapOf("/addrs/" to json)),
+        )
+        val utxos = client.getUtxos(address)
+        assertEquals(listOf(confirmedTxid), utxos.map { it.txid })
+    }
+
+    @Test
+    fun blockCypherHistoryAggregatesSameTxidDeltas() {
+        val json = """
+            {
+              "hasMore": false,
+              "txrefs": [
+                {"tx_hash":"$confirmedTxid","value":500000000,"confirmations":3,"block_height":120,"tx_input_n":0},
+                {"tx_hash":"${confirmedTxid.uppercase()}","value":200000000,"confirmations":3,"block_height":120,"tx_output_n":1}
+              ]
+            }
+        """.trimIndent()
+        val client = BlockCypherClient(
+            "https://api.blockcypher.com/v1/doge/main",
+            RoutingTransport(mapOf("/addrs/" to json)),
+        )
+        val history = client.getHistory(address)
+        assertEquals(1, history.size)
+        assertEquals(-300_000_000L, history[0].amountKoinu)
+        assertFalse(history[0].incoming)
+    }
+
+    @Test
     fun blockCypherPaginationCursorStopsWhenHeightDoesNotDecrease() {
-        assertEquals(110, BlockCypherPaging.nextBefore(true, 1, 110, null))
+        assertEquals(111, BlockCypherPaging.nextBefore(true, 1, 110, null))
         assertNull(BlockCypherPaging.nextBefore(true, 2, 110, 110))
+        assertEquals(81, BlockCypherPaging.nextBefore(true, 2, 80, 110))
         assertNull(BlockCypherPaging.nextBefore(true, 5, 50, 80))
         assertNull(BlockCypherPaging.nextBefore(false, 1, 110, null))
         val refs = com.google.gson.JsonParser.parseString(

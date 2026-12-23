@@ -94,7 +94,12 @@ class SecureWalletStore(context: Context) {
         val ciphertext = packed.copyOfRange(IV_BYTES, packed.size)
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
-        return cipher.doFinal(ciphertext).toString(Charsets.UTF_8)
+        val plaintext = cipher.doFinal(ciphertext)
+        return try {
+            plaintext.toString(Charsets.UTF_8)
+        } finally {
+            plaintext.fill(0)
+        }
     }
 
     private fun getOrCreateKey(): SecretKey {

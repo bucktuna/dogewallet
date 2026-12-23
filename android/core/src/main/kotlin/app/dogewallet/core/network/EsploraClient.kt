@@ -66,12 +66,17 @@ class EsploraClient(
                 }
                 val status = tx.obj("status")
                 val confirmedFlag = status.bool("confirmed")
+                val blockTime = status.get("block_time")
                 items.add(
                     HistoryItem(
                         txid = txid,
                         amountKoinu = delta,
                         confirmations = if (confirmedFlag) 1 else 0,
-                        timestampEpochSeconds = if (status.has("block_time")) status.long("block_time") else null,
+                        timestampEpochSeconds = if (status.has("block_time") && blockTime != null && !blockTime.isJsonNull) {
+                            status.long("block_time")
+                        } else {
+                            null
+                        },
                         incoming = delta >= 0,
                     )
                 )
@@ -85,6 +90,7 @@ class EsploraClient(
     }
 
     override fun getRawTransactionHex(txid: String): String {
+        require(app.dogewallet.core.Outpoint.isValidTxid(txid)) { "txid must be 32-byte hex" }
         val hex = transport.get("$baseUrl/tx/$txid/hex").trim()
         require(hex.isNotEmpty()) { "previous transaction hex is missing" }
         return hex

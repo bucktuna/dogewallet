@@ -26,7 +26,7 @@ final class DuplicateOutpointTests: XCTestCase {
 
     func testSigningRejectsDuplicateOutpoints() throws {
         let account = try WalletFactory.account(from: mnemonic, network: .mainnet)
-        let changeScript = DogecoinAddress.p2pkhScript(hash160: Hashes.hash160(account.publicKeyCompressed))
+        let changeScript = try DogecoinAddress.p2pkhScript(hash160: Hashes.hash160(account.publicKeyCompressed))
         let inputs = [
             UnsignedInput(txid: String(repeating: "bb", count: 32), vout: 0, valueKoinu: 2_000_000_000, scriptPubKey: changeScript),
             UnsignedInput(txid: String(repeating: "BB", count: 32), vout: 0, valueKoinu: 2_000_000_000, scriptPubKey: changeScript),
@@ -85,7 +85,7 @@ final class DuplicateOutpointTests: XCTestCase {
         let parsed = try TransactionParser.parse(rawHex: signed.rawHex)
         XCTAssertEqual(parsed.inputs.count, 2)
 
-        let changeScript = DogecoinAddress.p2pkhScript(hash160: Hashes.hash160(account.publicKeyCompressed))
+        let changeScript = try DogecoinAddress.p2pkhScript(hash160: Hashes.hash160(account.publicKeyCompressed))
         let unsigned = preview.plan.selected.map {
             UnsignedInput(txid: $0.txid, vout: $0.vout, valueKoinu: $0.valueKoinu, scriptPubKey: changeScript)
         }

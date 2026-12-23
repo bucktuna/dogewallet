@@ -1,11 +1,25 @@
 import Foundation
 
 public struct SpendPlan: Equatable {
-    public var selected: [UTXO]
-    public var amountKoinu: Int64
-    public var feeKoinu: Int64
-    public var changeKoinu: Int64
-    public var sendMax: Bool
+    public let selected: [UTXO]
+    public let amountKoinu: Int64
+    public let feeKoinu: Int64
+    public let changeKoinu: Int64
+    public let sendMax: Bool
+
+    public init(
+        selected: [UTXO],
+        amountKoinu: Int64,
+        feeKoinu: Int64,
+        changeKoinu: Int64,
+        sendMax: Bool
+    ) {
+        self.selected = selected
+        self.amountKoinu = amountKoinu
+        self.feeKoinu = feeKoinu
+        self.changeKoinu = changeKoinu
+        self.sendMax = sendMax
+    }
 
     public var totalIn: Int64 {
         (try? selected.reduce(Int64(0)) { try Amount.add($0, $1.valueKoinu) }) ?? 0

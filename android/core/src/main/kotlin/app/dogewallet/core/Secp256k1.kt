@@ -29,8 +29,10 @@ object Secp256k1 {
      * RFC6979 deterministic ECDSA over a 32-byte digest, canonical low-S DER.
      */
     fun signDigest(privateKey: ByteArray, digest: ByteArray): ByteArray {
+        require(privateKey.size == 32) { "private key must be 32 bytes" }
         require(digest.size == 32) { "digest must be 32 bytes" }
         val d = BigInteger(1, privateKey)
+        require(d > BigInteger.ZERO && d < curve.n) { "invalid private key" }
         val signer = ECDSASigner(HMacDSAKCalculator(SHA256Digest()))
         signer.init(true, ECPrivateKeyParameters(d, domain))
         val rs = signer.generateSignature(digest)

@@ -56,6 +56,7 @@ object Bip32 {
             for (part in parts) {
                 val hardened = part.endsWith("'") || part.endsWith("h") || part.endsWith("H")
                 val index = part.trimEnd('\'', 'h', 'H').toInt()
+                require(index >= 0) { "BIP32 index must be non-negative" }
                 val next = ckdPriv(node, if (hardened) index or HARDENED else index)
                 node.wipe()
                 node = next
@@ -68,6 +69,9 @@ object Bip32 {
     }
 
     fun ckdPriv(parent: HDKey, index: Int): HDKey {
+        if (index and HARDENED == 0) {
+            require(index >= 0) { "BIP32 index must be non-negative" }
+        }
         var data: ByteArray? = null
         var I: ByteArray? = null
         var ilBytes: ByteArray? = null

@@ -10,6 +10,7 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
 import app.dogewallet.core.DeviceAuth
 
 class MainActivity : FragmentActivity() {
@@ -63,13 +64,17 @@ class MainActivity : FragmentActivity() {
                 object : BiometricPrompt.AuthenticationCallback() {
                     override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                         authenticating = false
+                        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                            viewModel.lockIfNeeded()
+                            return
+                        }
                         onSuccess()
                     }
 
                     override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
                         authenticating = false
                         onFailure(DeviceAuth.errorMessage(errorCode, errString.toString()))
-                        if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+                        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
                             viewModel.lockIfNeeded()
                         }
                     }
@@ -83,11 +88,7 @@ class MainActivity : FragmentActivity() {
                 .setTitle(title)
                 .setSubtitle(subtitle)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                builder.setAllowedAuthenticators(
-                    BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                        BiometricManager.Authenticators.BIOMETRIC_WEAK or
-                        BiometricManager.Authenticators.DEVICE_CREDENTIAL
-                )
+                builder.setAllowedAuthenticators(DeviceAuth.api30AllowedAuthenticators())
             } else {
                 @Suppress("DEPRECATION")
                 builder.setDeviceCredentialAllowed(true)
@@ -106,11 +107,7 @@ class MainActivity : FragmentActivity() {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             DeviceAuth.canAuthenticate(
                 sdkInt = Build.VERSION.SDK_INT,
-                api30CanAuthenticate = biometric.canAuthenticate(
-                    BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                        BiometricManager.Authenticators.BIOMETRIC_WEAK or
-                        BiometricManager.Authenticators.DEVICE_CREDENTIAL
-                ),
+                api30CanAuthenticate = biometric.canAuthenticate(DeviceAuth.api30AllowedAuthenticators()),
                 biometricWeakCanAuthenticate = DeviceAuth.BIOMETRIC_SUCCESS,
                 deviceSecure = deviceSecure,
             )
