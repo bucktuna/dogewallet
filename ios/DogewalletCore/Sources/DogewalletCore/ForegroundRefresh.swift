@@ -4,10 +4,18 @@ import Foundation
 /// and resume refreshes are skipped when a refresh already ran recently.
 public enum ForegroundRefresh {
     public static let intervalNanoseconds: UInt64 = 50_000_000_000
+    public static let maxIntervalNanoseconds: UInt64 = 300_000_000_000
     public static let resumeThrottle: TimeInterval = 5
 
     public static func shouldRefreshOnResume(lastRefreshAt: Date?, now: Date = Date()) -> Bool {
         guard let lastRefreshAt else { return true }
         return now.timeIntervalSince(lastRefreshAt) >= resumeThrottle
+    }
+
+    public static func nextIntervalNanoseconds(current: UInt64, rateLimited: Bool) -> UInt64 {
+        if !rateLimited { return intervalNanoseconds }
+        let base = current < intervalNanoseconds ? intervalNanoseconds : current
+        let doubled = base > maxIntervalNanoseconds / 2 ? maxIntervalNanoseconds : base * 2
+        return min(doubled, maxIntervalNanoseconds)
     }
 }

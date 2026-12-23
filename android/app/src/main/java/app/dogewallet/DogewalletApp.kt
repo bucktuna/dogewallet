@@ -97,7 +97,6 @@ import app.dogewallet.core.Amount
 import app.dogewallet.core.BackupQuiz
 import app.dogewallet.core.DogecoinAddress
 import app.dogewallet.core.DogecoinNetwork
-import app.dogewallet.core.ForegroundRefresh
 import app.dogewallet.core.RevealSession
 import app.dogewallet.core.RevealSessionMachine
 import app.dogewallet.core.SavedAddressBook
@@ -370,11 +369,6 @@ private fun HomeScreen(
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
     }
 
-    if (showSend) {
-        SendScreen(state, viewModel, authenticate) { showSend = false }
-        return
-    }
-
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -390,11 +384,16 @@ private fun HomeScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    if (showSend) {
+        SendScreen(state, viewModel, authenticate) { showSend = false }
+        return
+    }
+
     LaunchedEffect(homeResumed, showReceive, showSettings) {
         if (!homeResumed || showReceive || showSettings) return@LaunchedEffect
         while (true) {
-            delay(ForegroundRefresh.INTERVAL_MS)
-            viewModel.refresh()
+            delay(viewModel.foregroundRefreshIntervalMs())
+            viewModel.refresh(silent = true)
         }
     }
 
@@ -572,6 +571,10 @@ private fun SendScreen(
     fun startReviewOrConfirm() {
         dismissKeyboard()
         if (sendBusy || state.isPreparingSend || state.isSending) return
+        if (saveAddress && canOfferSave && saveLabel.trim().isEmpty()) {
+            error = "Enter a short label."
+            return
+        }
         sendBusy = true
         scope.launch {
             try {
@@ -617,7 +620,7 @@ private fun SendScreen(
             }
         }
     }
-    BackHandler(enabled = !sendInFlight, onBack = onDismiss)
+    BackHandler(enabled = true) { if (!sendInFlight) onDismiss() }
     LaunchedEffect(preview) {
         if (preview != null) {
             dismissKeyboard()
@@ -818,10 +821,10 @@ private fun SendScreen(
             )
             TextButton(onClick = {
                 dismissKeyboard()
-                sendMax = true
-                amount = ""
+                sendMax = !sendMax
+                if (sendMax) amount = ""
                 preview = null
-            }) { Text("Max") }
+            }) { Text(if (sendMax) "Clear max" else "Max") }
             preview?.let {
                 val reviewSaved = SavedAddressBook.find(state.savedAddresses, it.recipient, state.network)
                 reviewSaved?.let { saved ->

@@ -135,9 +135,9 @@ struct SendView: View {
                             .keyboardType(.decimalPad)
                             .disabled(sendMax)
                             .focused($focusedField, equals: .amount)
-                        Button("Max") {
-                            sendMax = true
-                            amount = ""
+                        Button(sendMax ? "Clear max" : "Max") {
+                            sendMax.toggle()
+                            if sendMax { amount = "" }
                             preview = nil
                         }
                         .font(.subheadline.weight(.semibold))
@@ -198,7 +198,9 @@ struct SendView: View {
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
                     Button("Done") {
+                        let editingLabel = focusedField == .label
                         dismissKeyboard()
+                        if editingLabel { return }
                         if preview == nil, !busy, !model.isPreparingSend, !model.isSending {
                             busy = true
                             Task { await primaryAction() }
@@ -291,6 +293,10 @@ struct SendView: View {
     private func primaryAction() async {
         defer { busy = false }
         dismissKeyboard()
+        if saveAddress, canOfferSave, saveLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            error = "Enter a short label."
+            return
+        }
         do {
             if model.isSending { return }
             if let preview {

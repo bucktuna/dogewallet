@@ -48,7 +48,7 @@ public enum UtxoVerifier {
         _ utxos: [UTXO],
         expectedScript: Data,
         fetchRawHex: (String) async throws -> String
-    ) async throws {
+    ) async throws -> [String: String] {
         var cache: [String: String] = [:]
         for utxo in utxos {
             try verifyReportedScript(utxo, expectedScript: expectedScript)
@@ -68,5 +68,6 @@ public enum UtxoVerifier {
             }
             try verify(utxo: utxo, rawHex: rawHex, expectedScript: expectedScript)
         }
+        return cache
     }
 }

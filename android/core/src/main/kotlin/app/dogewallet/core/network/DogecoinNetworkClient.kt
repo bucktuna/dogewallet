@@ -17,6 +17,11 @@ data class HistoryItem(
     val incoming: Boolean,
 )
 
+data class AddressSummary(
+    val balance: WalletBalance,
+    val history: List<HistoryItem>,
+)
+
 interface HttpTransport {
     fun get(url: String): String
     fun post(url: String, body: String, contentType: String): String
@@ -26,6 +31,8 @@ interface DogecoinNetworkClient {
     fun getBalance(address: String): WalletBalance
     fun getUtxos(address: String): List<Utxo>
     fun getHistory(address: String): List<HistoryItem>
+    fun getAddressSummary(address: String): AddressSummary =
+        AddressSummary(getBalance(address), getHistory(address))
     fun getRawTransactionHex(txid: String): String
     fun broadcast(rawTxHex: String): String
 }

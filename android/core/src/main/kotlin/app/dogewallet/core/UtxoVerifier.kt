@@ -42,7 +42,7 @@ object UtxoVerifier {
         utxos: List<Utxo>,
         expectedScript: ByteArray,
         fetchRawHex: (String) -> String,
-    ) {
+    ): Map<String, String> {
         val cache = mutableMapOf<String, String>()
         for (utxo in utxos) {
             verifyReportedScript(utxo, expectedScript)
@@ -56,5 +56,6 @@ object UtxoVerifier {
             }
             verify(utxo, rawHex, expectedScript)
         }
+        return cache
     }
 }

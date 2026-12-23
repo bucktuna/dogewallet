@@ -63,6 +63,22 @@ class BlockCypherClient(
         return ExplorerUtxo.dedupe(utxos)
     }
 
+    override fun getAddressSummary(address: String): AddressSummary {
+        val json = JsonParser.parseString(transport.get("$baseUrl/addrs/$address?limit=50")).asJsonObject
+        val confirmed = json.long("balance")
+        val unconfirmed = json.long("unconfirmed_balance")
+        app.dogewallet.core.Amount.requireMoneyRange(confirmed)
+        val balance = WalletBalance(
+            confirmedKoinu = confirmed,
+            unconfirmedKoinu = unconfirmed,
+        )
+        val history = ExplorerHistory.merge(
+            historyItems(json.array("unconfirmed_txrefs"), unconfirmed = true),
+            historyItems(json.array("txrefs"), unconfirmed = false),
+        )
+        return AddressSummary(balance, history)
+    }
+
     override fun getHistory(address: String): List<HistoryItem> {
         val unconfirmed = mutableListOf<HistoryItem>()
         val confirmed = mutableListOf<HistoryItem>()

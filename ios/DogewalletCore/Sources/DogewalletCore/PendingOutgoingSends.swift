@@ -33,7 +33,6 @@ public final class PendingOutgoingSends: @unchecked Sendable {
     public func merge(
         apiBalanceKoinu: Int64,
         apiHistory: [HistoryItem],
-        displayedBalanceKoinu: Int64,
         now: Date = Date()
     ) -> MergedWalletSurface {
         lock.lock()
@@ -45,10 +44,14 @@ public final class PendingOutgoingSends: @unchecked Sendable {
         let pendingItems = unindexed.map { $0.historyItem() }
         let history = pendingItems + apiHistory.filter { pending[$0.txid.lowercased()] == nil }
         let balance: Int64
-        if !unindexed.isEmpty && apiBalanceKoinu > displayedBalanceKoinu {
-            balance = displayedBalanceKoinu
-        } else {
+        if unindexed.isEmpty {
             balance = apiBalanceKoinu
+        } else {
+            let unindexedSpentSum = unindexed.reduce(Int64(0)) { sum, item in
+                (try? Amount.add(sum, item.spentKoinu)) ?? Int64.max
+            }
+            let remaining = (try? Amount.subtract(apiBalanceKoinu, unindexedSpentSum)) ?? 0
+            balance = max(0, remaining)
         }
         return MergedWalletSurface(balanceKoinu: balance, history: history)
     }

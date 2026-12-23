@@ -27,6 +27,7 @@ final class AppModel: ObservableObject {
     private let recentlySpent = RecentlySpentOutpoints()
     private let pendingOutgoing = PendingOutgoingSends()
     private var lastRefreshAt: Date?
+    private var foregroundRefreshIntervalNanoseconds = ForegroundRefresh.intervalNanoseconds
     private let defaults = UserDefaults.standard
 
     init() {
@@ -127,7 +128,11 @@ final class AppModel: ObservableObject {
         await refresh()
     }
 
-    func refresh() async {
+    var currentForegroundRefreshIntervalNanoseconds: UInt64 {
+        foregroundRefreshIntervalNanoseconds
+    }
+
+    func refresh(silent: Bool = false) async {
         guard lockState.canUseWallet, let account else { return }
         refreshTask?.cancel()
         lastRefreshAt = Date()
@@ -140,10 +145,7 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             do {
                 let client = try NetworkClientFactory.create(baseURL: api)
-                async let balance = client.getBalance(address: address)
-                async let history = client.getHistory(address: address)
-                let loadedBalance = try await balance
-                let loadedHistory = try await history
+                let summary = try await client.getAddressSummary(address: address)
                 guard RefreshEpoch.accepts(
                     resultGeneration: generation,
                     currentGeneration: self.refreshGeneration,
@@ -151,9 +153,12 @@ final class AppModel: ObservableObject {
                     currentNetwork: self.network.rawValue
                 ) else { return }
                 let merged = self.pendingOutgoing.merge(
-                    apiBalanceKoinu: loadedBalance.totalKoinu,
-                    apiHistory: loadedHistory,
-                    displayedBalanceKoinu: self.balanceKoinu
+                    apiBalanceKoinu: summary.balance.totalKoinu,
+                    apiHistory: summary.history
+                )
+                self.foregroundRefreshIntervalNanoseconds = ForegroundRefresh.nextIntervalNanoseconds(
+                    current: self.foregroundRefreshIntervalNanoseconds,
+                    rateLimited: false
                 )
                 self.balanceKoinu = merged.balanceKoinu
                 self.history = merged.history
@@ -167,7 +172,15 @@ final class AppModel: ObservableObject {
                     resultNetwork: networkAtStart.rawValue,
                     currentNetwork: self.network.rawValue
                 ) else { return }
-                self.errorMessage = RefreshError.message(error)
+                if HTTPRateLimit.isRateLimited(error.localizedDescription) {
+                    self.foregroundRefreshIntervalNanoseconds = ForegroundRefresh.nextIntervalNanoseconds(
+                        current: self.foregroundRefreshIntervalNanoseconds,
+                        rateLimited: true
+                    )
+                }
+                if !silent {
+                    self.errorMessage = RefreshError.message(error)
+                }
             }
         }
         refreshTask = task
@@ -201,10 +214,10 @@ final class AppModel: ObservableObject {
             amountKoinu: amount,
             sendMax: sendMax
         )
-        try await UtxoVerifier.verifySelected(preview.plan.selected, expectedScript: expectedScript) { txid in
+        let verifiedPrevTxHex = try await UtxoVerifier.verifySelected(preview.plan.selected, expectedScript: expectedScript) { txid in
             try await client.getRawTransactionHex(txid: txid)
         }
-        return preview
+        return preview.attachingVerifiedPrevTxHex(verifiedPrevTxHex)
     }
 
     func confirmSend(_ preview: SendPreview) async throws -> SignedTransaction {
@@ -218,13 +231,17 @@ final class AppModel: ObservableObject {
             preview.plan.selected,
             expectedScript: try UtxoVerifier.expectedP2PKHScript(account: account)
         ) { txid in
-            try await client.getRawTransactionHex(txid: txid)
+            guard let hex = preview.verifiedPrevTxHex[txid.lowercased()] else {
+                throw WalletError.unverifiedUtxo("Previous transaction hex is missing from the send preview.")
+            }
+            return hex
         }
         let signed = try SpendService.sign(account: account, preview: preview)
         let serverTxid = try await client.broadcast(rawTxHex: signed.rawHex)
         let localTxid = try BroadcastTxid.verifiedLocalTxid(serverTxid: serverTxid, localTxid: signed.txid)
         recentlySpent.record(preview.plan.selected)
-        applyOptimisticSend(preview, txid: localTxid)
+        applyOptimisticSend(preview, walletAddress: account.address, txid: localTxid)
+        lastRefreshAt = Date()
         invalidateRefresh()
         Task { [weak self] in
             try? await Task.sleep(nanoseconds: HTTPRateLimit.postSendRefreshDelayNanoseconds)
@@ -235,7 +252,7 @@ final class AppModel: ObservableObject {
 
     func refreshOnForegroundResume() async {
         guard ForegroundRefresh.shouldRefreshOnResume(lastRefreshAt: lastRefreshAt) else { return }
-        await refresh()
+        await refresh(silent: true)
     }
 
     func clearSendConfirmation() {
@@ -254,8 +271,8 @@ final class AppModel: ObservableObject {
         savedAddresses = next
     }
 
-    private func applyOptimisticSend(_ preview: SendPreview, txid: String) {
-        let spent = (try? Amount.add(preview.amountKoinu, preview.feeKoinu)) ?? preview.amountKoinu
+    private func applyOptimisticSend(_ preview: SendPreview, walletAddress: String, txid: String) {
+        let spent = preview.spentKoinu(walletAddress: walletAddress)
         let timestamp = Int64(Date().timeIntervalSince1970)
         pendingOutgoing.record(txid: txid, spentKoinu: spent, timestampEpochSeconds: timestamp)
         let pending = HistoryItem(
@@ -333,8 +350,6 @@ final class AppModel: ObservableObject {
     }
 
     private func clearUnlockedSession() {
-        recentlySpent.clear()
-        pendingOutgoing.clear()
         lastRefreshAt = nil
         account?.wipe()
         account = nil

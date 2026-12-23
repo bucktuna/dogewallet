@@ -8,7 +8,11 @@ data class SendPreview(
     val sendMax: Boolean,
     val plan: SpendPlan,
     val highFeeWarning: Boolean,
-)
+    val verifiedPrevTxHex: Map<String, String> = emptyMap(),
+) {
+    fun spentKoinu(walletAddress: String): Long =
+        if (recipient == walletAddress) feeKoinu else Amount.add(amountKoinu, feeKoinu)
+}
 
 object SpendService {
     fun preview(

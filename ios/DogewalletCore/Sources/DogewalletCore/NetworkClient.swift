@@ -23,6 +23,16 @@ public struct HistoryItem: Equatable, Identifiable, Sendable {
     public var incoming: Bool
 }
 
+public struct AddressSummary: Equatable, Sendable {
+    public var balance: WalletBalance
+    public var history: [HistoryItem]
+
+    public init(balance: WalletBalance, history: [HistoryItem]) {
+        self.balance = balance
+        self.history = history
+    }
+}
+
 public protocol HTTPTransport: Sendable {
     func get(url: URL) async throws -> Data
     func post(url: URL, body: Data, contentType: String) async throws -> Data
@@ -123,8 +133,17 @@ public protocol DogecoinNetworkClient: Sendable {
     func getBalance(address: String) async throws -> WalletBalance
     func getUTXOs(address: String) async throws -> [UTXO]
     func getHistory(address: String) async throws -> [HistoryItem]
+    func getAddressSummary(address: String) async throws -> AddressSummary
     func getRawTransactionHex(txid: String) async throws -> String
     func broadcast(rawTxHex: String) async throws -> String
+}
+
+public extension DogecoinNetworkClient {
+    func getAddressSummary(address: String) async throws -> AddressSummary {
+        async let balance = getBalance(address: address)
+        async let history = getHistory(address: address)
+        return try await AddressSummary(balance: balance, history: history)
+    }
 }
 
 public enum NetworkClientFactory {
@@ -194,6 +213,20 @@ public struct BlockCypherClient: DogecoinNetworkClient {
             before = next
         }
         return ExplorerUTXO.dedupe(utxos)
+    }
+
+    public func getAddressSummary(address: String) async throws -> AddressSummary {
+        let json = try await jsonObject(transport.get(url: url("/addrs/\(address)?limit=50")))
+        let confirmed = try strictInt64(json["balance"], field: "balance")
+        let unconfirmedBalance = try strictInt64(json["unconfirmed_balance"], field: "unconfirmed_balance")
+        try Amount.requireMoneyRange(confirmed)
+        let balance = WalletBalance(confirmedKoinu: confirmed, unconfirmedKoinu: unconfirmedBalance)
+        let unconfirmed = try historyItems(json["unconfirmed_txrefs"] as? [[String: Any]] ?? [], unconfirmed: true)
+        let confirmedHistory = try historyItems(json["txrefs"] as? [[String: Any]] ?? [], unconfirmed: false)
+        return AddressSummary(
+            balance: balance,
+            history: ExplorerHistory.merge(unconfirmed: unconfirmed, confirmed: confirmedHistory)
+        )
     }
 
     public func getHistory(address: String) async throws -> [HistoryItem] {

@@ -7,6 +7,7 @@ final class ForegroundRefreshTests: XCTestCase {
         XCTAssertLessThanOrEqual(ForegroundRefresh.intervalNanoseconds, 60_000_000_000)
         XCTAssertEqual(ForegroundRefresh.intervalNanoseconds, 50_000_000_000)
         XCTAssertEqual(ForegroundRefresh.resumeThrottle, 5)
+        XCTAssertEqual(ForegroundRefresh.maxIntervalNanoseconds, 300_000_000_000)
     }
 
     func testResumeRefreshIsSkippedWhenARefreshRanWithinFiveSeconds() {
@@ -25,6 +26,20 @@ final class ForegroundRefreshTests: XCTestCase {
             )
         )
     }
+
+    func testHTTP429BackoffDoublesUntilFiveMinutesThenResetsOnSuccess() {
+        var interval = ForegroundRefresh.intervalNanoseconds
+        interval = ForegroundRefresh.nextIntervalNanoseconds(current: interval, rateLimited: true)
+        XCTAssertEqual(interval, 100_000_000_000)
+        interval = ForegroundRefresh.nextIntervalNanoseconds(current: interval, rateLimited: true)
+        XCTAssertEqual(interval, 200_000_000_000)
+        interval = ForegroundRefresh.nextIntervalNanoseconds(current: interval, rateLimited: true)
+        XCTAssertEqual(interval, 300_000_000_000)
+        interval = ForegroundRefresh.nextIntervalNanoseconds(current: interval, rateLimited: true)
+        XCTAssertEqual(interval, 300_000_000_000)
+        interval = ForegroundRefresh.nextIntervalNanoseconds(current: interval, rateLimited: false)
+        XCTAssertEqual(interval, 50_000_000_000)
+    }
 }
 
 final class PendingOutgoingSendsTests: XCTestCase {
@@ -38,7 +53,6 @@ final class PendingOutgoingSendsTests: XCTestCase {
         let merged = tracker.merge(
             apiBalanceKoinu: 1_000_000_000,
             apiHistory: [],
-            displayedBalanceKoinu: 850_000_000,
             now: start.addingTimeInterval(1)
         )
         XCTAssertEqual(merged.balanceKoinu, 850_000_000)
@@ -68,7 +82,6 @@ final class PendingOutgoingSendsTests: XCTestCase {
         let merged = tracker.merge(
             apiBalanceKoinu: 870_000_000,
             apiHistory: [incoming, indexed],
-            displayedBalanceKoinu: 850_000_000,
             now: start.addingTimeInterval(1)
         )
         XCTAssertEqual(merged.balanceKoinu, 870_000_000)
@@ -76,17 +89,50 @@ final class PendingOutgoingSendsTests: XCTestCase {
         XCTAssertFalse(tracker.hasUnindexed())
     }
 
-    func testLowerAPIBalanceIsAcceptedEvenBeforeIndex() {
+    func testLowerAPIBalanceStillSubtractsUnindexedSpend() {
         let tracker = PendingOutgoingSends()
         let start = Date(timeIntervalSince1970: 1_000)
         tracker.record(txid: pendingTxid, spentKoinu: 150_000_000, timestampEpochSeconds: 1_700_000_000, now: start)
         let merged = tracker.merge(
             apiBalanceKoinu: 840_000_000,
             apiHistory: [],
-            displayedBalanceKoinu: 850_000_000,
             now: start.addingTimeInterval(1)
         )
-        XCTAssertEqual(merged.balanceKoinu, 840_000_000)
+        XCTAssertEqual(merged.balanceKoinu, 690_000_000)
         XCTAssertEqual(merged.history.map(\.txid), [pendingTxid])
+    }
+
+    func testIncomingFundsAppearWhileOutgoingSendIsUnindexed() {
+        let tracker = PendingOutgoingSends()
+        let start = Date(timeIntervalSince1970: 1_000)
+        tracker.record(txid: pendingTxid, spentKoinu: 150_000_000, timestampEpochSeconds: 1_700_000_000, now: start)
+        let merged = tracker.merge(
+            apiBalanceKoinu: 1_050_000_000,
+            apiHistory: [],
+            now: start.addingTimeInterval(1)
+        )
+        XCTAssertEqual(merged.balanceKoinu, 900_000_000)
+        XCTAssertEqual(merged.history.map(\.txid), [pendingTxid])
+    }
+
+    func testSelfSendOptimisticSpendIsFeeOnly() {
+        let preview = SendPreview(
+            recipient: "DBus3bamQjgJULBJtYXpEzDWQRwF5iwxgC",
+            amountKoinu: 100_000_000,
+            feeKoinu: 1_000_000,
+            changeKoinu: 0,
+            sendMax: true,
+            plan: SpendPlan(
+                selected: [],
+                amountKoinu: 100_000_000,
+                feeKoinu: 1_000_000,
+                changeKoinu: 0,
+                sendMax: true
+            ),
+            highFeeWarning: false
+        )
+        XCTAssertEqual(preview.spentKoinu(walletAddress: "DBus3bamQjgJULBJtYXpEzDWQRwF5iwxgC"), 1_000_000)
+        XCTAssertEqual(preview.spentKoinu(walletAddress: "DDifferentAddress111111111111111111"), 101_000_000)
+        XCTAssertTrue(preview.sendMax)
     }
 }

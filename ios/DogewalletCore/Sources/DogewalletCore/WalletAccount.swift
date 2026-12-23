@@ -94,6 +94,7 @@ public struct SendPreview: Equatable {
     public let sendMax: Bool
     public let plan: SpendPlan
     public let highFeeWarning: Bool
+    public let verifiedPrevTxHex: [String: String]
 
     public init(
         recipient: String,
@@ -102,7 +103,8 @@ public struct SendPreview: Equatable {
         changeKoinu: Int64,
         sendMax: Bool,
         plan: SpendPlan,
-        highFeeWarning: Bool
+        highFeeWarning: Bool,
+        verifiedPrevTxHex: [String: String] = [:]
     ) {
         self.recipient = recipient
         self.amountKoinu = amountKoinu
@@ -111,6 +113,25 @@ public struct SendPreview: Equatable {
         self.sendMax = sendMax
         self.plan = plan
         self.highFeeWarning = highFeeWarning
+        self.verifiedPrevTxHex = verifiedPrevTxHex
+    }
+
+    public func spentKoinu(walletAddress: String) -> Int64 {
+        if recipient == walletAddress { return feeKoinu }
+        return (try? Amount.add(amountKoinu, feeKoinu)) ?? amountKoinu
+    }
+
+    public func attachingVerifiedPrevTxHex(_ hexes: [String: String]) -> SendPreview {
+        SendPreview(
+            recipient: recipient,
+            amountKoinu: amountKoinu,
+            feeKoinu: feeKoinu,
+            changeKoinu: changeKoinu,
+            sendMax: sendMax,
+            plan: plan,
+            highFeeWarning: highFeeWarning,
+            verifiedPrevTxHex: hexes
+        )
     }
 }
 

@@ -166,6 +166,58 @@ final class ExplorerQuirkTests: XCTestCase {
         XCTAssertFalse(history[0].incoming)
     }
 
+    func testBlockCypherAddressSummaryUsesASingleAddrsRequest() async throws {
+        let json = """
+        {
+          "balance": 850000000,
+          "unconfirmed_balance": 20000000,
+          "final_balance": 870000000,
+          "hasMore": false,
+          "unconfirmed_txrefs": [
+            {"tx_hash":"\(mempoolTxid)","value":20000000,"tx_output_n":0}
+          ],
+          "txrefs": [
+            {"tx_hash":"\(confirmedTxid)","value":850000000,"confirmations":3,"block_height":120,"tx_output_n":0}
+          ]
+        }
+        """
+        let transport = RoutingTransport(routes: ["/addrs/": Data(json.utf8)])
+        let client = BlockCypherClient(
+            baseURL: "https://api.blockcypher.com/v1/doge/main",
+            transport: transport
+        )
+        let summary = try await client.getAddressSummary(address: address)
+        XCTAssertEqual(transport.requested.count, 1)
+        XCTAssertTrue(transport.requested[0].contains("/addrs/\(address)?limit=50"))
+        XCTAssertFalse(transport.requested[0].contains("/balance"))
+        XCTAssertEqual(summary.balance.confirmedKoinu, 850_000_000)
+        XCTAssertEqual(summary.balance.unconfirmedKoinu, 20_000_000)
+        XCTAssertEqual(summary.balance.totalKoinu, 870_000_000)
+        XCTAssertEqual(summary.history.map { $0.txid.lowercased() }, [mempoolTxid, confirmedTxid])
+    }
+
+    func testEsploraAddressSummaryStillLoadsBalanceAndHistory() async throws {
+        let balanceJson = """
+        {
+          "chain_stats": {"funded_txo_sum": 300000000, "spent_txo_sum": 0},
+          "mempool_stats": {"funded_txo_sum": 0, "spent_txo_sum": 0}
+        }
+        """
+        let historyJson = """
+        [\(esploraTx(txid: confirmedTxid, confirmed: true, value: 300_000_000))]
+        """
+        let transport = RoutingTransport(routes: [
+            "/address/\(address)/txs/mempool": Data("[]".utf8),
+            "/address/\(address)/txs": Data(historyJson.utf8),
+            "/address/\(address)": Data(balanceJson.utf8),
+        ])
+        let client = EsploraClient(baseURL: "https://example.com", transport: transport)
+        let summary = try await client.getAddressSummary(address: address)
+        XCTAssertEqual(summary.balance.totalKoinu, 300_000_000)
+        XCTAssertEqual(summary.history.map { $0.txid.lowercased() }, [confirmedTxid])
+        XCTAssertGreaterThanOrEqual(transport.requested.count, 2)
+    }
+
     func testBlockCypherPaginationCursorStopsWhenHeightDoesNotDecrease() throws {
         XCTAssertEqual(
             BlockCypherPaging.nextBefore(hasMore: true, pagesFetched: 1, lowestBlockHeight: 110, previousLowest: nil),

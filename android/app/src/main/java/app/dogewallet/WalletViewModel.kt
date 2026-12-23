@@ -71,6 +71,7 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
     private val recentlySpent = RecentlySpentOutpoints()
     private val pendingOutgoing = PendingOutgoingSends()
     private var lastRefreshAtMs: Long? = null
+    private var foregroundRefreshIntervalMs = ForegroundRefresh.INTERVAL_MS
 
     private val _state = MutableStateFlow(
         WalletUiState(
@@ -229,7 +230,9 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
         refresh()
     }
 
-    fun refresh() {
+    fun foregroundRefreshIntervalMs(): Long = foregroundRefreshIntervalMs
+
+    fun refresh(silent: Boolean = false) {
         if (!lockState.canUseWallet) return
         val current = account ?: return
         refreshJob?.cancel()
@@ -242,8 +245,8 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
             _state.update { it.copy(refreshing = true) }
             try {
                 val client = NetworkClientFactory.create(api)
-                val (balance, history) = withContext(Dispatchers.IO) {
-                    client.getBalance(address) to client.getHistory(address)
+                val summary = withContext(Dispatchers.IO) {
+                    client.getAddressSummary(address)
                 }
                 if (!RefreshEpoch.accepts(
                         generation,
@@ -255,9 +258,12 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
                     return@launch
                 }
                 val merged = pendingOutgoing.merge(
-                    apiBalanceKoinu = balance.totalKoinu,
-                    apiHistory = history,
-                    displayedBalanceKoinu = _state.value.balanceKoinu,
+                    apiBalanceKoinu = summary.balance.totalKoinu,
+                    apiHistory = summary.history,
+                )
+                foregroundRefreshIntervalMs = ForegroundRefresh.nextIntervalMs(
+                    foregroundRefreshIntervalMs,
+                    rateLimited = false,
                 )
                 _state.update {
                     it.copy(
@@ -278,7 +284,18 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
                 ) {
                     return@launch
                 }
-                _state.update { it.copy(refreshing = false, error = RefreshError.message(error)) }
+                if (isRateLimited(error)) {
+                    foregroundRefreshIntervalMs = ForegroundRefresh.nextIntervalMs(
+                        foregroundRefreshIntervalMs,
+                        rateLimited = true,
+                    )
+                }
+                _state.update {
+                    it.copy(
+                        refreshing = false,
+                        error = if (silent) it.error else RefreshError.message(error),
+                    )
+                }
             }
         }
     }
@@ -298,10 +315,10 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
                 utxos.forEach { UtxoVerifier.verifyReportedScript(it, expectedScript) }
                 val amount = if (sendMax) null else Amount.parseDoge(amountText)
                 val built = SpendService.preview(current, utxos, parsed.first, amount, sendMax)
-                UtxoVerifier.verifySelected(built.plan.selected, expectedScript) { txid ->
+                val verifiedPrevTxHex = UtxoVerifier.verifySelected(built.plan.selected, expectedScript) { txid ->
                     client.getRawTransactionHex(txid)
                 }
-                built
+                built.copy(verifiedPrevTxHex = verifiedPrevTxHex)
             }
         } finally {
             preparingSend = false
@@ -323,13 +340,17 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
                 UtxoVerifier.verifySelected(
                     preview.plan.selected,
                     UtxoVerifier.expectedP2PKHScript(current),
-                ) { txid -> client.getRawTransactionHex(txid) }
+                ) { txid ->
+                    preview.verifiedPrevTxHex[txid.lowercase()]
+                        ?: error("Previous transaction hex is missing from the send preview.")
+                }
                 SpendService.sign(current, preview)
             }
             val serverTxid = withContext(Dispatchers.IO) { client.broadcast(signed.rawHex) }
             val localTxid = BroadcastTxid.verifiedLocalTxid(serverTxid, signed.txid)
             recentlySpent.record(preview.plan.selected)
-            applyOptimisticSend(preview, localTxid)
+            applyOptimisticSend(current.address, preview, localTxid)
+            lastRefreshAtMs = System.currentTimeMillis()
             invalidateRefresh()
             viewModelScope.launch {
                 delay(HttpRateLimit.POST_SEND_REFRESH_DELAY_MS)
@@ -344,7 +365,7 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
 
     fun refreshOnForegroundResume() {
         if (!ForegroundRefresh.shouldRefreshOnResume(lastRefreshAtMs, System.currentTimeMillis())) return
-        refresh()
+        refresh(silent = true)
     }
 
     fun clearSendConfirmation() {
@@ -368,8 +389,8 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
         _state.update { it.copy(savedAddresses = next) }
     }
 
-    private fun applyOptimisticSend(preview: SendPreview, txid: String) {
-        val spent = Amount.add(preview.amountKoinu, preview.feeKoinu)
+    private fun applyOptimisticSend(walletAddress: String, preview: SendPreview, txid: String) {
+        val spent = preview.spentKoinu(walletAddress)
         val timestamp = System.currentTimeMillis() / 1_000
         pendingOutgoing.record(txid, spent, timestamp)
         val pending = HistoryItem(
@@ -479,9 +500,16 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
         _state.update { it.copy(refreshing = false) }
     }
 
+    private fun isRateLimited(error: Throwable): Boolean {
+        var current: Throwable? = error
+        while (current != null) {
+            if (HttpRateLimit.isRateLimited(current.message)) return true
+            current = current.cause
+        }
+        return false
+    }
+
     private fun clearUnlockedSession() {
-        recentlySpent.clear()
-        pendingOutgoing.clear()
         lastRefreshAtMs = null
         account?.wipe()
         account = null

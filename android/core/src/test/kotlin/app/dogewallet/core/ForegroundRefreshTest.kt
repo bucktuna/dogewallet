@@ -12,6 +12,7 @@ class ForegroundRefreshTest {
         assertTrue(ForegroundRefresh.INTERVAL_MS in 45_000L..60_000L)
         assertEquals(50_000L, ForegroundRefresh.INTERVAL_MS)
         assertEquals(5_000L, ForegroundRefresh.RESUME_THROTTLE_MS)
+        assertEquals(300_000L, ForegroundRefresh.MAX_INTERVAL_MS)
     }
 
     @Test
@@ -19,6 +20,21 @@ class ForegroundRefreshTest {
         assertTrue(ForegroundRefresh.shouldRefreshOnResume(null, 10_000L))
         assertFalse(ForegroundRefresh.shouldRefreshOnResume(8_000L, 12_999L))
         assertTrue(ForegroundRefresh.shouldRefreshOnResume(8_000L, 13_000L))
+    }
+
+    @Test
+    fun http429BackoffDoublesUntilFiveMinutesThenResetsOnSuccess() {
+        var interval = ForegroundRefresh.INTERVAL_MS
+        interval = ForegroundRefresh.nextIntervalMs(interval, rateLimited = true)
+        assertEquals(100_000L, interval)
+        interval = ForegroundRefresh.nextIntervalMs(interval, rateLimited = true)
+        assertEquals(200_000L, interval)
+        interval = ForegroundRefresh.nextIntervalMs(interval, rateLimited = true)
+        assertEquals(300_000L, interval)
+        interval = ForegroundRefresh.nextIntervalMs(interval, rateLimited = true)
+        assertEquals(300_000L, interval)
+        interval = ForegroundRefresh.nextIntervalMs(interval, rateLimited = false)
+        assertEquals(50_000L, interval)
     }
 }
 
@@ -33,7 +49,6 @@ class PendingOutgoingSendsTest {
         val merged = tracker.merge(
             apiBalanceKoinu = 1_000_000_000L,
             apiHistory = emptyList(),
-            displayedBalanceKoinu = 850_000_000L,
             nowMs = 2_000L,
         )
         assertEquals(850_000_000L, merged.balanceKoinu)
@@ -51,7 +66,6 @@ class PendingOutgoingSendsTest {
         val merged = tracker.merge(
             apiBalanceKoinu = 870_000_000L,
             apiHistory = listOf(incoming, indexed),
-            displayedBalanceKoinu = 850_000_000L,
             nowMs = 2_000L,
         )
         assertEquals(870_000_000L, merged.balanceKoinu)
@@ -60,16 +74,50 @@ class PendingOutgoingSendsTest {
     }
 
     @Test
-    fun lowerApiBalanceIsAcceptedEvenBeforeIndex() {
+    fun lowerApiBalanceStillSubtractsUnindexedSpend() {
         val tracker = PendingOutgoingSends()
         tracker.record(pendingTxid, spentKoinu = 150_000_000L, timestampEpochSeconds = 1_700_000_000L, nowMs = 1_000L)
         val merged = tracker.merge(
             apiBalanceKoinu = 840_000_000L,
             apiHistory = emptyList(),
-            displayedBalanceKoinu = 850_000_000L,
             nowMs = 2_000L,
         )
-        assertEquals(840_000_000L, merged.balanceKoinu)
+        assertEquals(690_000_000L, merged.balanceKoinu)
         assertEquals(listOf(pendingTxid), merged.history.map { it.txid })
+    }
+
+    @Test
+    fun incomingFundsAppearWhileOutgoingSendIsUnindexed() {
+        val tracker = PendingOutgoingSends()
+        tracker.record(pendingTxid, spentKoinu = 150_000_000L, timestampEpochSeconds = 1_700_000_000L, nowMs = 1_000L)
+        val merged = tracker.merge(
+            apiBalanceKoinu = 1_050_000_000L,
+            apiHistory = emptyList(),
+            nowMs = 2_000L,
+        )
+        assertEquals(900_000_000L, merged.balanceKoinu)
+        assertEquals(listOf(pendingTxid), merged.history.map { it.txid })
+    }
+
+    @Test
+    fun selfSendOptimisticSpendIsFeeOnly() {
+        val preview = SendPreview(
+            recipient = "DBus3bamQjgJULBJtYXpEzDWQRwF5iwxgC",
+            amountKoinu = 100_000_000L,
+            feeKoinu = 1_000_000L,
+            changeKoinu = 0,
+            sendMax = true,
+            plan = SpendPlan(
+                selected = emptyList(),
+                amountKoinu = 100_000_000L,
+                feeKoinu = 1_000_000L,
+                changeKoinu = 0,
+                sendMax = true,
+            ),
+            highFeeWarning = false,
+        )
+        assertEquals(1_000_000L, preview.spentKoinu("DBus3bamQjgJULBJtYXpEzDWQRwF5iwxgC"))
+        assertEquals(101_000_000L, preview.spentKoinu("DDifferentAddress111111111111111111"))
+        assertTrue(preview.sendMax)
     }
 }

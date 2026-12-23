@@ -176,6 +176,59 @@ class ExplorerQuirkTest {
     }
 
     @Test
+    fun blockCypherAddressSummaryUsesASingleAddrsRequest() {
+        val json = """
+            {
+              "balance": 850000000,
+              "unconfirmed_balance": 20000000,
+              "final_balance": 870000000,
+              "hasMore": false,
+              "unconfirmed_txrefs": [
+                {"tx_hash":"$mempoolTxid","value":20000000,"tx_output_n":0}
+              ],
+              "txrefs": [
+                {"tx_hash":"$confirmedTxid","value":850000000,"confirmations":3,"block_height":120,"tx_output_n":0}
+              ]
+            }
+        """.trimIndent()
+        val transport = RoutingTransport(mapOf("/addrs/" to json))
+        val client = BlockCypherClient("https://api.blockcypher.com/v1/doge/main", transport)
+        val summary = client.getAddressSummary(address)
+        assertEquals(1, transport.requested.size)
+        assertTrue(transport.requested.single().contains("/addrs/$address?limit=50"))
+        assertFalse(transport.requested.single().contains("/balance"))
+        assertEquals(850_000_000L, summary.balance.confirmedKoinu)
+        assertEquals(20_000_000L, summary.balance.unconfirmedKoinu)
+        assertEquals(870_000_000L, summary.balance.totalKoinu)
+        assertEquals(listOf(mempoolTxid, confirmedTxid), summary.history.map { it.txid.lowercase() })
+    }
+
+    @Test
+    fun esploraAddressSummaryStillLoadsBalanceAndHistory() {
+        val balanceJson = """
+            {
+              "chain_stats": {"funded_txo_sum": 300000000, "spent_txo_sum": 0},
+              "mempool_stats": {"funded_txo_sum": 0, "spent_txo_sum": 0}
+            }
+        """.trimIndent()
+        val historyJson = """
+            [${esploraTx(confirmedTxid, true, 300_000_000)}]
+        """.trimIndent()
+        val transport = RoutingTransport(
+            mapOf(
+                "/address/$address/txs/mempool" to "[]",
+                "/address/$address/txs" to historyJson,
+                "/address/$address" to balanceJson,
+            )
+        )
+        val client = EsploraClient("https://example.com", transport)
+        val summary = client.getAddressSummary(address)
+        assertEquals(300_000_000L, summary.balance.totalKoinu)
+        assertEquals(listOf(confirmedTxid), summary.history.map { it.txid.lowercase() })
+        assertTrue(transport.requested.size >= 2)
+    }
+
+    @Test
     fun blockCypherPaginationCursorStopsWhenHeightDoesNotDecrease() {
         assertEquals(111, BlockCypherPaging.nextBefore(true, 1, 110, null))
         assertNull(BlockCypherPaging.nextBefore(true, 2, 110, 110))

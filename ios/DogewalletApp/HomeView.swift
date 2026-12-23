@@ -112,9 +112,9 @@ struct HomeView: View {
             .task(id: homeRefreshActive) {
                 guard homeRefreshActive else { return }
                 while !Task.isCancelled {
-                    try? await Task.sleep(nanoseconds: ForegroundRefresh.intervalNanoseconds)
+                    try? await Task.sleep(nanoseconds: model.currentForegroundRefreshIntervalNanoseconds)
                     guard !Task.isCancelled, homeRefreshActive else { return }
-                    await model.refresh()
+                    await model.refresh(silent: true)
                 }
             }
             .task(id: model.sendConfirmation?.txid) {

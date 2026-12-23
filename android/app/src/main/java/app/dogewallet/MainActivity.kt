@@ -20,6 +20,7 @@ class MainActivity : FragmentActivity() {
     @Volatile private var authenticating = false
     private var activePrompt: BiometricPrompt? = null
     private var authGeneration = 0
+    private var userLeftApp = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -38,15 +39,31 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        userLeftApp = true
+    }
+
     override fun onResume() {
         super.onResume()
         applySecureWindow()
+        if (userLeftApp && authenticating) {
+            cancelActivePrompt()
+            viewModel.lockIfNeeded()
+        }
+        userLeftApp = false
     }
 
     override fun onStop() {
         super.onStop()
-        if (!isChangingConfigurations) {
+        if (isChangingConfigurations) return
+        // ConfirmDeviceCredentialActivity stops this activity while the PIN/pattern
+        // prompt is still in flight. Cancelling here drops onAuthenticationSucceeded.
+        if (authenticating && !userLeftApp) return
+        if (authenticating) {
             cancelActivePrompt()
+        }
+        if (!authenticating) {
             viewModel.lockIfNeeded()
         }
     }

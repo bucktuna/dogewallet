@@ -31,7 +31,6 @@ class PendingOutgoingSends(
     fun merge(
         apiBalanceKoinu: Long,
         apiHistory: List<HistoryItem>,
-        displayedBalanceKoinu: Long,
         nowMs: Long = System.currentTimeMillis(),
     ): MergedWalletSurface {
         prune(nowMs)
@@ -40,10 +39,11 @@ class PendingOutgoingSends(
         val unindexed = pending.values.toList()
         val history = unindexed.map { it.toHistoryItem() } +
             apiHistory.filter { it.txid.lowercase() !in pending }
-        val balance = if (unindexed.isNotEmpty() && apiBalanceKoinu > displayedBalanceKoinu) {
-            displayedBalanceKoinu
-        } else {
+        val balance = if (unindexed.isEmpty()) {
             apiBalanceKoinu
+        } else {
+            val unindexedSpentSum = unindexed.fold(0L) { sum, item -> Amount.add(sum, item.spentKoinu) }
+            maxOf(0L, Amount.subtract(apiBalanceKoinu, unindexedSpentSum))
         }
         return MergedWalletSurface(balanceKoinu = balance, history = history)
     }
