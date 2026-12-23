@@ -3,9 +3,14 @@ import DogewalletCore
 
 struct HomeView: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.scenePhase) private var scenePhase
     @State private var showReceive = false
     @State private var showSend = false
     @State private var showSettings = false
+
+    private var homeRefreshActive: Bool {
+        scenePhase == .active && !showSend && !showReceive && !showSettings
+    }
 
     var body: some View {
         NavigationStack {
@@ -19,6 +24,21 @@ struct HomeView: View {
                             .background(DogeTheme.testnet.opacity(0.15))
                             .foregroundStyle(DogeTheme.testnet)
                             .clipShape(Capsule())
+                    }
+                    if let confirmation = model.sendConfirmation {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Sent \(Amount.formatDoge(confirmation.amountKoinu)) DOGE")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(DogeTheme.ink)
+                            Text(shortTx(confirmation.txid))
+                                .font(.caption.monospaced())
+                                .foregroundStyle(DogeTheme.muted)
+                        }
+                        .padding(16)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(DogeTheme.gold.opacity(0.18))
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .onTapGesture { model.clearSendConfirmation() }
                     }
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Balance")
@@ -89,6 +109,24 @@ struct HomeView: View {
             }
             .refreshable { await model.refresh() }
             .task { await model.refresh() }
+            .task(id: homeRefreshActive) {
+                guard homeRefreshActive else { return }
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: ForegroundRefresh.intervalNanoseconds)
+                    guard !Task.isCancelled, homeRefreshActive else { return }
+                    await model.refresh()
+                }
+            }
+            .task(id: model.sendConfirmation?.txid) {
+                guard model.sendConfirmation != nil else { return }
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                model.clearSendConfirmation()
+            }
+            .onChange(of: scenePhase) { phase in
+                if phase == .active {
+                    Task { await model.refreshOnForegroundResume() }
+                }
+            }
             .sheet(isPresented: $showReceive) { ReceiveView() }
             .sheet(isPresented: $showSend) { SendView() }
             .sheet(isPresented: $showSettings) { SettingsView() }

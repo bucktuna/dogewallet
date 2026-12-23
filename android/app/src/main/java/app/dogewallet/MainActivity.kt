@@ -18,6 +18,8 @@ import app.dogewallet.core.DeviceAuth
 class MainActivity : FragmentActivity() {
     private val viewModel: WalletViewModel by viewModels()
     @Volatile private var authenticating = false
+    private var activePrompt: BiometricPrompt? = null
+    private var authGeneration = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -43,7 +45,8 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
-        if (!authenticating) {
+        if (!isChangingConfigurations) {
+            cancelActivePrompt()
             viewModel.lockIfNeeded()
         }
     }
@@ -69,17 +72,19 @@ class MainActivity : FragmentActivity() {
             return
         }
         if (authenticating) {
-            onFailure("Authentication is already in progress. Finish or cancel the current prompt.")
-            return
+            cancelActivePrompt()
         }
         authenticating = true
+        val generation = ++authGeneration
         try {
             val prompt = BiometricPrompt(
                 this,
                 ContextCompat.getMainExecutor(this),
                 object : BiometricPrompt.AuthenticationCallback() {
                     override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                        if (generation != authGeneration) return
                         authenticating = false
+                        activePrompt = null
                         if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
                             viewModel.lockIfNeeded()
                             return
@@ -88,7 +93,9 @@ class MainActivity : FragmentActivity() {
                     }
 
                     override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                        if (generation != authGeneration) return
                         authenticating = false
+                        activePrompt = null
                         onFailure(DeviceAuth.errorMessage(errorCode, errString.toString()))
                         if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
                             viewModel.lockIfNeeded()
@@ -100,6 +107,7 @@ class MainActivity : FragmentActivity() {
                     }
                 },
             )
+            activePrompt = prompt
             val builder = BiometricPrompt.PromptInfo.Builder()
                 .setTitle(title)
                 .setSubtitle(subtitle)
@@ -111,9 +119,23 @@ class MainActivity : FragmentActivity() {
             }
             prompt.authenticate(builder.build())
         } catch (error: Exception) {
-            authenticating = false
+            if (generation == authGeneration) {
+                authenticating = false
+                activePrompt = null
+            }
             onFailure(error.message?.takeIf { it.isNotBlank() } ?: "Could not start authentication. Try again.")
         }
+    }
+
+    private fun cancelActivePrompt() {
+        authGeneration += 1
+        try {
+            activePrompt?.cancelAuthentication()
+        } catch (_: Exception) {
+            // The prompt may already be gone after a silent system dismiss.
+        }
+        activePrompt = null
+        authenticating = false
     }
 
     private fun canAuthenticate(): Boolean {

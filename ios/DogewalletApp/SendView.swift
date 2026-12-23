@@ -9,35 +9,40 @@ struct SendView: View {
     @State private var amount = ""
     @State private var sendMax = false
     @State private var preview: SendPreview?
-    @State private var txid: String?
     @State private var error: String?
     @State private var scanning = false
     @State private var busy = false
+    @State private var saveAddress = false
+    @State private var saveLabel = ""
     @FocusState private var focusedField: SendField?
 
     private enum SendField: Hashable {
         case recipient
         case amount
+        case label
+    }
+
+    private var savedForNetwork: [SavedAddress] {
+        SavedAddressBook.forNetwork(model.savedAddresses, network: model.network)
+    }
+
+    private var parsedRecipient: String? {
+        try? DogecoinAddress.parsePaymentURI(recipient, network: model.network).address
+    }
+
+    private var savedMatch: SavedAddress? {
+        guard let parsedRecipient else { return nil }
+        return SavedAddressBook.find(model.savedAddresses, address: parsedRecipient, network: model.network)
+    }
+
+    private var canOfferSave: Bool {
+        parsedRecipient != nil && savedMatch == nil
     }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    if let txid {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Sent!")
-                                .font(.title2.weight(.semibold))
-                                .foregroundStyle(DogeTheme.ink)
-                            Text(txid)
-                                .font(.footnote.monospaced())
-                                .textSelection(.enabled)
-                        }
-                        .padding(16)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(DogeTheme.gold.opacity(0.18))
-                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    }
                     if let error {
                         Text(error)
                             .foregroundStyle(DogeTheme.danger)
@@ -47,6 +52,35 @@ struct SendView: View {
                         Text("TESTNET")
                             .font(.caption.weight(.bold))
                             .foregroundStyle(DogeTheme.testnet)
+                    }
+                    if !savedForNetwork.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(savedForNetwork) { saved in
+                                    HStack(spacing: 6) {
+                                        Button(saved.label) {
+                                            recipient = saved.address
+                                            preview = nil
+                                            error = nil
+                                            saveAddress = false
+                                        }
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(DogeTheme.ink)
+                                        Button {
+                                            model.removeSavedAddress(saved.address)
+                                        } label: {
+                                            Text("×")
+                                                .font(.body.weight(.semibold))
+                                                .foregroundStyle(DogeTheme.muted)
+                                        }
+                                    }
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .background(DogeTheme.card)
+                                    .clipShape(Capsule())
+                                }
+                            }
+                        }
                     }
                     Text("Recipient")
                         .font(.subheadline)
@@ -73,6 +107,26 @@ struct SendView: View {
                     .background(DogeTheme.card)
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
 
+                    if canOfferSave {
+                        Toggle("Save address", isOn: $saveAddress)
+                        if saveAddress {
+                            TextField("Label", text: $saveLabel)
+                                .focused($focusedField, equals: .label)
+                                .onChange(of: saveLabel) { value in
+                                    if value.count > SavedAddressBook.maxLabelLength {
+                                        saveLabel = String(value.prefix(SavedAddressBook.maxLabelLength))
+                                    }
+                                }
+                                .padding(12)
+                                .background(DogeTheme.card)
+                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            Button("Save") {
+                                persistSavedAddress()
+                            }
+                            .font(.subheadline.weight(.semibold))
+                        }
+                    }
+
                     Text("Amount")
                         .font(.subheadline)
                         .foregroundStyle(DogeTheme.muted)
@@ -94,6 +148,11 @@ struct SendView: View {
 
                     if let preview {
                         VStack(alignment: .leading, spacing: 8) {
+                            if let saved = SavedAddressBook.find(model.savedAddresses, address: preview.recipient, network: model.network) {
+                                Text(saved.label)
+                                    .font(.subheadline)
+                                    .foregroundStyle(DogeTheme.muted)
+                            }
                             Text("Recipient")
                                 .font(.subheadline)
                                 .foregroundStyle(DogeTheme.muted)
@@ -116,26 +175,21 @@ struct SendView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                     }
 
-                    if txid == nil {
-                        Button(preview == nil ? "Review" : "Confirm send") {
-                            dismissKeyboard()
-                            guard !busy, !model.isPreparingSend, !model.isSending else { return }
-                            busy = true
-                            Task { await primaryAction() }
-                        }
-                        .buttonStyle(PrimaryButtonStyle())
-                        .disabled(busy || model.isPreparingSend || model.isSending)
-                        .allowsHitTesting(!(busy || model.isPreparingSend || model.isSending))
-                    } else {
-                        Button("Done") { dismiss() }
-                            .buttonStyle(PrimaryButtonStyle())
+                    Button(preview == nil ? "Review" : "Confirm send") {
+                        dismissKeyboard()
+                        guard !busy, !model.isPreparingSend, !model.isSending else { return }
+                        busy = true
+                        Task { await primaryAction() }
                     }
+                    .buttonStyle(PrimaryButtonStyle())
+                    .disabled(busy || model.isPreparingSend || model.isSending)
+                    .allowsHitTesting(!(busy || model.isPreparingSend || model.isSending))
                 }
                 .padding(24)
             }
             .scrollDismissesKeyboard(.interactively)
             .background(DogeTheme.paper.ignoresSafeArea())
-            .navigationTitle("Send")
+            .navigationTitle("Send DOGE")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { dismiss() }
@@ -145,7 +199,7 @@ struct SendView: View {
                     Spacer()
                     Button("Done") {
                         dismissKeyboard()
-                        if preview == nil, txid == nil, !busy, !model.isPreparingSend, !model.isSending {
+                        if preview == nil, !busy, !model.isPreparingSend, !model.isSending {
                             busy = true
                             Task { await primaryAction() }
                         }
@@ -172,20 +226,10 @@ struct SendView: View {
                 preview = nil
             }
             .onChange(of: model.sendDraftEpoch) { _ in
-                recipient = ""
-                amount = ""
-                sendMax = false
-                preview = nil
-                txid = nil
-                error = nil
+                resetDraft()
             }
             .onChange(of: model.network) { _ in
-                recipient = ""
-                amount = ""
-                sendMax = false
-                preview = nil
-                txid = nil
-                error = nil
+                resetDraft()
             }
         }
     }
@@ -212,9 +256,36 @@ struct SendView: View {
         }
     }
 
+    private func persistSavedAddress() {
+        guard let parsedRecipient else { return }
+        do {
+            try model.saveAddress(parsedRecipient, label: saveLabel)
+            saveAddress = false
+            saveLabel = ""
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func persistSavedAddressIfNeeded() {
+        guard saveAddress, canOfferSave else { return }
+        persistSavedAddress()
+    }
+
     private func dismissKeyboard() {
         focusedField = nil
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
+    private func resetDraft() {
+        recipient = ""
+        amount = ""
+        sendMax = false
+        preview = nil
+        error = nil
+        saveAddress = false
+        saveLabel = ""
     }
 
     private func primaryAction() async {
@@ -223,12 +294,9 @@ struct SendView: View {
         do {
             if model.isSending { return }
             if let preview {
-                let signed = try await model.confirmSend(preview)
-                txid = signed.txid
-                recipient = ""
-                amount = ""
-                sendMax = false
-                self.preview = nil
+                _ = try await model.confirmSend(preview)
+                persistSavedAddressIfNeeded()
+                dismiss()
             } else {
                 let address = try DogecoinAddress.parsePaymentURI(recipient, network: model.network).address
                 recipient = address

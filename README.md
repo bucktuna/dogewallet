@@ -38,9 +38,9 @@ android/app                     Jetpack Compose app
 Both apps share the same flows and the same money rules:
 
 1. **Onboarding** — create a new 12-word BIP39 wallet and confirm the backup, or import an existing 12–24 word phrase.
-2. **Home** — DOGE balance, Send, Receive, and recent activity with pull-to-refresh.
+2. **Home** — DOGE balance, Send, Receive, and recent activity. While Home is open in the foreground, the wallet refreshes about every 50 seconds and again when the app returns to the foreground. Pull-to-refresh still works.
 3. **Receive** — QR code of the bare Dogecoin address (`D…` / `n…`) and one-tap copy.
-4. **Send** — paste or scan a recipient as a bare address, a `dogecoin:` BIP21 URI, or a `dogecoin://` URI (optional `?amount=` plus `label` / `message`), enter an amount or Max, preview the fee, sign locally, broadcast, and show the txid. Sends work to P2PKH (`D…` / `n…`) and P2SH (`9…` / `A…` / `2…`) addresses.
+4. **Send** — paste or scan a recipient as a bare address, a `dogecoin:` BIP21 URI, or a `dogecoin://` URI (optional `?amount=` plus `label` / `message`), enter an amount or Max, preview the fee, sign locally, broadcast, and return Home with a short confirmation. Saved recipient labels stay on the device only. Sends work to P2PKH (`D…` / `n…`) and P2SH (`9…` / `A…` / `2…`) addresses.
 5. **Settings** — Mainnet/Testnet, recovery phrase reveal, API base URL, and wipe.
 
 Derivation:
@@ -62,6 +62,10 @@ Amounts are integer koinu everywhere (`1 DOGE = 100,000,000 koinu`). The wallet 
 ## Privacy
 
 Dogewallet currently uses a single static address for receives and change. Anyone you share this address with, and the configured explorer API, can see this wallet's full balance, transaction history, and request IP. Treat Dogewallet like a small spending wallet and avoid storing large balances here.
+
+## Doginals & DRC-20 / NFTs
+
+Dogewallet is a native DOGE wallet and is **not inscription-aware**. Coin selection skips uneconomical dust UTXOs below about **0.015 DOGE**, but inscriptions sitting on larger UTXOs can still be spent or burned as fees. Keep Doginals and DRC-20 tokens in a separate inscription-aware wallet.
 
 ## Security model
 

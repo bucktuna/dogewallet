@@ -8,9 +8,13 @@ import app.dogewallet.core.Bip39
 import app.dogewallet.core.BroadcastTxid
 import app.dogewallet.core.DogecoinAddress
 import app.dogewallet.core.DogecoinNetwork
+import app.dogewallet.core.ForegroundRefresh
+import app.dogewallet.core.PendingOutgoingSends
 import app.dogewallet.core.RecentlySpentOutpoints
 import app.dogewallet.core.RefreshEpoch
 import app.dogewallet.core.RefreshError
+import app.dogewallet.core.SavedAddress
+import app.dogewallet.core.SavedAddressBook
 import app.dogewallet.core.SendPreview
 import app.dogewallet.core.SignedTransaction
 import app.dogewallet.core.SpendService
@@ -47,6 +51,13 @@ data class WalletUiState(
     val sendDraftEpoch: Long = 0,
     val isPreparingSend: Boolean = false,
     val isSending: Boolean = false,
+    val sendConfirmation: SendConfirmation? = null,
+    val savedAddresses: List<SavedAddress> = emptyList(),
+)
+
+data class SendConfirmation(
+    val amountKoinu: Long,
+    val txid: String,
 )
 
 class WalletViewModel(application: Application) : AndroidViewModel(application) {
@@ -58,11 +69,14 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
     private var preparingSend = false
     private var sending = false
     private val recentlySpent = RecentlySpentOutpoints()
+    private val pendingOutgoing = PendingOutgoingSends()
+    private var lastRefreshAtMs: Long? = null
 
     private val _state = MutableStateFlow(
         WalletUiState(
             network = store.network(),
             apiBaseUrl = store.apiBaseUrl(store.network()),
+            savedAddresses = SavedAddressBook.decode(store.savedAddressesJson()),
         )
     )
     val state: StateFlow<WalletUiState> = _state
@@ -179,6 +193,7 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
         val mnemonic = account?.mnemonic
         invalidateRefresh()
         recentlySpent.clear()
+        pendingOutgoing.clear()
         account?.wipe()
         account = null
         store.setNetwork(network)
@@ -192,6 +207,7 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
                 refreshing = false,
                 error = null,
                 sendDraftEpoch = it.sendDraftEpoch + 1,
+                sendConfirmation = null,
             )
         }
         if (mnemonic != null) {
@@ -217,6 +233,7 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
         if (!lockState.canUseWallet) return
         val current = account ?: return
         refreshJob?.cancel()
+        lastRefreshAtMs = System.currentTimeMillis()
         val generation = refreshGeneration
         val networkAtStart = _state.value.network
         val address = current.address
@@ -237,10 +254,15 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
                 ) {
                     return@launch
                 }
+                val merged = pendingOutgoing.merge(
+                    apiBalanceKoinu = balance.totalKoinu,
+                    apiHistory = history,
+                    displayedBalanceKoinu = _state.value.balanceKoinu,
+                )
                 _state.update {
                     it.copy(
-                        balanceKoinu = balance.totalKoinu,
-                        history = history,
+                        balanceKoinu = merged.balanceKoinu,
+                        history = merged.history,
                         refreshing = false,
                         error = null,
                     )
@@ -308,6 +330,7 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
             val localTxid = BroadcastTxid.verifiedLocalTxid(serverTxid, signed.txid)
             recentlySpent.record(preview.plan.selected)
             applyOptimisticSend(preview, localTxid)
+            invalidateRefresh()
             viewModelScope.launch {
                 delay(HttpRateLimit.POST_SEND_REFRESH_DELAY_MS)
                 refresh()
@@ -319,13 +342,41 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun refreshOnForegroundResume() {
+        if (!ForegroundRefresh.shouldRefreshOnResume(lastRefreshAtMs, System.currentTimeMillis())) return
+        refresh()
+    }
+
+    fun clearSendConfirmation() {
+        _state.update { it.copy(sendConfirmation = null) }
+    }
+
+    fun saveAddress(address: String, label: String) {
+        val next = SavedAddressBook.upsert(
+            _state.value.savedAddresses,
+            address,
+            label,
+            _state.value.network,
+        )
+        store.setSavedAddressesJson(SavedAddressBook.encode(next))
+        _state.update { it.copy(savedAddresses = next) }
+    }
+
+    fun removeSavedAddress(address: String) {
+        val next = SavedAddressBook.remove(_state.value.savedAddresses, address, _state.value.network)
+        store.setSavedAddressesJson(SavedAddressBook.encode(next))
+        _state.update { it.copy(savedAddresses = next) }
+    }
+
     private fun applyOptimisticSend(preview: SendPreview, txid: String) {
         val spent = Amount.add(preview.amountKoinu, preview.feeKoinu)
+        val timestamp = System.currentTimeMillis() / 1_000
+        pendingOutgoing.record(txid, spent, timestamp)
         val pending = HistoryItem(
             txid = txid,
             amountKoinu = Amount.subtract(0, spent),
             confirmations = 0,
-            timestampEpochSeconds = System.currentTimeMillis() / 1_000,
+            timestampEpochSeconds = timestamp,
             incoming = false,
         )
         _state.update { current ->
@@ -334,6 +385,7 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
                 balanceKoinu = (current.balanceKoinu - spent).coerceAtLeast(0),
                 history = listOf(pending) + withoutDuplicate,
                 error = null,
+                sendConfirmation = SendConfirmation(preview.amountKoinu, txid),
             )
         }
     }
@@ -350,6 +402,7 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
         }
         invalidateRefresh()
         recentlySpent.clear()
+        pendingOutgoing.clear()
         account?.wipe()
         account = null
         try {
@@ -358,6 +411,7 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
             _state.update { it.copy(error = error.message ?: "Could not wipe the wallet.") }
             return
         }
+        store.clearSavedAddresses()
         applyLock(WalletLockMachine.wiped())
         _state.value = WalletUiState(
             network = store.network(),
@@ -369,6 +423,7 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
     fun wipeCorruptedStore() {
         invalidateRefresh()
         recentlySpent.clear()
+        pendingOutgoing.clear()
         account?.wipe()
         account = null
         try {
@@ -382,6 +437,7 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
             }
             return
         }
+        store.clearSavedAddresses()
         applyLock(WalletLockMachine.wiped())
         _state.value = WalletUiState(
             network = store.network(),
@@ -425,6 +481,8 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun clearUnlockedSession() {
         recentlySpent.clear()
+        pendingOutgoing.clear()
+        lastRefreshAtMs = null
         account?.wipe()
         account = null
         _state.update {
@@ -433,6 +491,7 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
                 balanceKoinu = 0,
                 history = emptyList(),
                 refreshing = false,
+                sendConfirmation = null,
             )
         }
     }

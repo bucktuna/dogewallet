@@ -9,7 +9,7 @@ enum AppVersion {
     static var short: String {
         let value = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
         let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return trimmed.isEmpty ? "0.1.4-alpha" : trimmed
+        return trimmed.isEmpty ? "0.1.5-alpha" : trimmed
     }
 }
 

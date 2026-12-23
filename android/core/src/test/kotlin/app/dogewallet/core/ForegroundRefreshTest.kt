@@ -1,0 +1,75 @@
+package app.dogewallet.core
+
+import app.dogewallet.core.network.HistoryItem
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class ForegroundRefreshTest {
+    @Test
+    fun intervalIsInsideTheFortyFiveToSixtySecondWindow() {
+        assertTrue(ForegroundRefresh.INTERVAL_MS in 45_000L..60_000L)
+        assertEquals(50_000L, ForegroundRefresh.INTERVAL_MS)
+        assertEquals(5_000L, ForegroundRefresh.RESUME_THROTTLE_MS)
+    }
+
+    @Test
+    fun resumeRefreshIsSkippedWhenARefreshRanWithinFiveSeconds() {
+        assertTrue(ForegroundRefresh.shouldRefreshOnResume(null, 10_000L))
+        assertFalse(ForegroundRefresh.shouldRefreshOnResume(8_000L, 12_999L))
+        assertTrue(ForegroundRefresh.shouldRefreshOnResume(8_000L, 13_000L))
+    }
+}
+
+class PendingOutgoingSendsTest {
+    private val pendingTxid = "aa".repeat(32)
+    private val otherTxid = "bb".repeat(32)
+
+    @Test
+    fun staleApiBalanceDoesNotSnapBackUpWhileSendIsUnindexed() {
+        val tracker = PendingOutgoingSends()
+        tracker.record(pendingTxid, spentKoinu = 150_000_000L, timestampEpochSeconds = 1_700_000_000L, nowMs = 1_000L)
+        val merged = tracker.merge(
+            apiBalanceKoinu = 1_000_000_000L,
+            apiHistory = emptyList(),
+            displayedBalanceKoinu = 850_000_000L,
+            nowMs = 2_000L,
+        )
+        assertEquals(850_000_000L, merged.balanceKoinu)
+        assertEquals(listOf(pendingTxid), merged.history.map { it.txid })
+        assertEquals(-150_000_000L, merged.history.single().amountKoinu)
+        assertTrue(tracker.hasUnindexed())
+    }
+
+    @Test
+    fun indexedSendUsesApiBalanceAndHistory() {
+        val tracker = PendingOutgoingSends()
+        tracker.record(pendingTxid, spentKoinu = 150_000_000L, timestampEpochSeconds = 1_700_000_000L, nowMs = 1_000L)
+        val indexed = HistoryItem(pendingTxid, -150_000_000L, 0, 1_700_000_010L, incoming = false)
+        val incoming = HistoryItem(otherTxid, 20_000_000L, 1, 1_700_000_020L, incoming = true)
+        val merged = tracker.merge(
+            apiBalanceKoinu = 870_000_000L,
+            apiHistory = listOf(incoming, indexed),
+            displayedBalanceKoinu = 850_000_000L,
+            nowMs = 2_000L,
+        )
+        assertEquals(870_000_000L, merged.balanceKoinu)
+        assertEquals(listOf(otherTxid, pendingTxid), merged.history.map { it.txid })
+        assertFalse(tracker.hasUnindexed())
+    }
+
+    @Test
+    fun lowerApiBalanceIsAcceptedEvenBeforeIndex() {
+        val tracker = PendingOutgoingSends()
+        tracker.record(pendingTxid, spentKoinu = 150_000_000L, timestampEpochSeconds = 1_700_000_000L, nowMs = 1_000L)
+        val merged = tracker.merge(
+            apiBalanceKoinu = 840_000_000L,
+            apiHistory = emptyList(),
+            displayedBalanceKoinu = 850_000_000L,
+            nowMs = 2_000L,
+        )
+        assertEquals(840_000_000L, merged.balanceKoinu)
+        assertEquals(listOf(pendingTxid), merged.history.map { it.txid })
+    }
+}

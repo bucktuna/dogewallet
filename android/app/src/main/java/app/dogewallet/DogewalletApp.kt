@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
@@ -27,7 +28,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -35,6 +38,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -46,6 +50,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -92,8 +97,10 @@ import app.dogewallet.core.Amount
 import app.dogewallet.core.BackupQuiz
 import app.dogewallet.core.DogecoinAddress
 import app.dogewallet.core.DogecoinNetwork
+import app.dogewallet.core.ForegroundRefresh
 import app.dogewallet.core.RevealSession
 import app.dogewallet.core.RevealSessionMachine
+import app.dogewallet.core.SavedAddressBook
 import app.dogewallet.core.SendPreview
 import com.google.common.util.concurrent.ListenableFuture
 import java.util.concurrent.Executors
@@ -358,6 +365,45 @@ private fun HomeScreen(
     var showReceive by remember { mutableStateOf(false) }
     var showSend by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var homeResumed by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+
+    if (showSend) {
+        SendScreen(state, viewModel, authenticate) { showSend = false }
+        return
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    homeResumed = true
+                    viewModel.refreshOnForegroundResume()
+                }
+                Lifecycle.Event.ON_PAUSE -> homeResumed = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(homeResumed, showReceive, showSettings) {
+        if (!homeResumed || showReceive || showSettings) return@LaunchedEffect
+        while (true) {
+            delay(ForegroundRefresh.INTERVAL_MS)
+            viewModel.refresh()
+        }
+    }
+
+    LaunchedEffect(state.sendConfirmation) {
+        if (state.sendConfirmation != null) {
+            delay(5_000)
+            viewModel.clearSendConfirmation()
+        }
+    }
 
     Scaffold(
         containerColor = Paper,
@@ -383,6 +429,23 @@ private fun HomeScreen(
                 verticalArrangement = Arrangement.spacedBy(20.dp),
             ) {
                 if (state.network.isTestnet) TestnetBadge()
+                state.sendConfirmation?.let { confirmation ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Gold.copy(alpha = 0.18f), RoundedCornerShape(12.dp))
+                            .clickable { viewModel.clearSendConfirmation() }
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            "Sent ${Amount.formatDoge(confirmation.amountKoinu)} DOGE",
+                            fontWeight = FontWeight.SemiBold,
+                            color = Ink,
+                        )
+                        Text(shortTx(confirmation.txid), color = Muted, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                    }
+                }
                 Text("Balance", color = Muted)
                 Text(
                     "${Amount.formatDoge(state.balanceKoinu)} DOGE",
@@ -430,7 +493,6 @@ private fun HomeScreen(
     }
 
     if (showReceive) ReceiveDialog(state) { showReceive = false }
-    if (showSend) SendDialog(state, viewModel, authenticate) { showSend = false }
     if (showSettings) SettingsDialog(state, viewModel, authenticate) { showSettings = false }
 }
 
@@ -469,8 +531,9 @@ private fun ReceiveDialog(state: WalletUiState, onDismiss: () -> Unit) {
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SendDialog(
+private fun SendScreen(
     state: WalletUiState,
     viewModel: WalletViewModel,
     authenticate: (title: String, subtitle: String, onSuccess: () -> Unit, onFailure: (String) -> Unit) -> Unit,
@@ -482,25 +545,32 @@ private fun SendDialog(
     var amount by remember { mutableStateOf("") }
     var sendMax by remember { mutableStateOf(false) }
     var preview by remember { mutableStateOf<SendPreview?>(null) }
-    var txid by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var scanning by remember { mutableStateOf(false) }
     var scanError by remember { mutableStateOf<String?>(null) }
     var sendBusy by remember { mutableStateOf(false) }
+    var saveAddress by remember { mutableStateOf(false) }
+    var saveLabel by remember { mutableStateOf("") }
     val sendInFlight = sendBusy || state.isPreparingSend || state.isSending
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val sendScrollState = rememberScrollState()
+    val savedForNetwork = SavedAddressBook.forNetwork(state.savedAddresses, state.network)
+    val parsedRecipient = runCatching { DogecoinAddress.parsePaymentUri(recipient, state.network).first }.getOrNull()
+    val savedMatch = parsedRecipient?.let { SavedAddressBook.find(state.savedAddresses, it, state.network) }
+    val canOfferSave = parsedRecipient != null && savedMatch == null
     fun dismissKeyboard() {
         focusManager.clearFocus(force = true)
         keyboard?.hide()
     }
+    fun persistSavedAddressIfNeeded() {
+        val address = parsedRecipient ?: return
+        if (!saveAddress || !canOfferSave) return
+        runCatching { viewModel.saveAddress(address, saveLabel) }
+            .onFailure { error = it.message ?: "Could not save the address." }
+    }
     fun startReviewOrConfirm() {
         dismissKeyboard()
-        if (txid != null) {
-            onDismiss()
-            return
-        }
         if (sendBusy || state.isPreparingSend || state.isSending) return
         sendBusy = true
         scope.launch {
@@ -525,12 +595,9 @@ private fun SendDialog(
                             }
                             scope.launch {
                                 try {
-                                    txid = viewModel.confirmSend(current).txid
-                                    recipient = ""
-                                    amount = ""
-                                    sendMax = false
-                                    preview = null
-                                    error = null
+                                    viewModel.confirmSend(current)
+                                    persistSavedAddressIfNeeded()
+                                    onDismiss()
                                 } catch (e: Exception) {
                                     error = e.message ?: "Could not send."
                                 } finally {
@@ -550,14 +617,15 @@ private fun SendDialog(
             }
         }
     }
+    BackHandler(enabled = !sendInFlight, onBack = onDismiss)
     LaunchedEffect(preview) {
         if (preview != null) {
             dismissKeyboard()
             sendScrollState.animateScrollTo(sendScrollState.maxValue)
         }
     }
-    LaunchedEffect(error, txid) {
-        if (error != null || txid != null) {
+    LaunchedEffect(error) {
+        if (error != null) {
             sendScrollState.animateScrollTo(0)
         }
     }
@@ -566,11 +634,12 @@ private fun SendDialog(
         amount = ""
         sendMax = false
         preview = null
-        txid = null
         error = null
         scanning = false
         scanError = null
         sendBusy = false
+        saveAddress = false
+        saveLabel = ""
     }
     val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
@@ -600,118 +669,187 @@ private fun SendDialog(
         }
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        modifier = Modifier.imePadding(),
-        confirmButton = {},
-        dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !sendInFlight) { Text("Close") }
+    Scaffold(
+        containerColor = Paper,
+        topBar = {
+            TopAppBar(
+                title = { Text("Send DOGE") },
+                navigationIcon = {
+                    IconButton(onClick = onDismiss, enabled = !sendInFlight) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Paper),
+            )
         },
-        title = { Text("Send") },
-        properties = SecureDialogProperties,
-        text = {
-            EnforceSecureDialogWindow()
-            Column(
-                modifier = Modifier
-                    .safeDrawingPadding()
-                    .verticalScroll(sendScrollState)
-                    .dismissKeyboardOnTap()
-                    .padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                txid?.let { sentTxid ->
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(Gold.copy(alpha = 0.18f), RoundedCornerShape(12.dp))
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text("Sent!", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = Ink)
-                        Text(sentTxid, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Ink)
-                    }
-                }
-                error?.let {
-                    Text(it, color = Danger, fontWeight = FontWeight.SemiBold)
-                }
-                if (state.network.isTestnet) TestnetBadge()
-                OutlinedTextField(
-                    recipient,
-                    { recipient = it; preview = null; error = null },
-                    label = { Text("Recipient") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        capitalization = KeyboardCapitalization.None,
-                        autoCorrectEnabled = false,
-                        imeAction = ImeAction.Next,
-                    ),
-                    keyboardActions = KeyboardActions(
-                        onNext = { focusManager.moveFocus(FocusDirection.Down) },
-                    ),
-                )
-                Row {
-                    TextButton(onClick = {
-                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        val text = clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-                        applyPayment(text)
-                    }) { Text("Paste") }
-                    TextButton(onClick = {
-                        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-                        if (granted) {
-                            scanError = null
-                            scanning = true
-                        } else {
-                            cameraPermission.launch(Manifest.permission.CAMERA)
-                        }
-                    }) { Text("Scan") }
-                }
-                OutlinedTextField(
-                    amount,
-                    { amount = it; sendMax = false; preview = null },
-                    label = { Text("Amount in DOGE") },
-                    enabled = !sendMax,
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Decimal,
-                        imeAction = ImeAction.Done,
-                    ),
-                    keyboardActions = KeyboardActions(
-                        onDone = { startReviewOrConfirm() },
-                    ),
-                )
-                TextButton(onClick = {
-                    dismissKeyboard()
-                    sendMax = true
-                    amount = ""
-                    preview = null
-                }) { Text("Max") }
-                preview?.let {
-                    Text("Recipient", color = Muted, fontSize = 12.sp)
-                    Text(it.recipient, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
-                    Text("Amount  ${Amount.formatDoge(it.amountKoinu)} DOGE")
-                    Text("Network fee  ${Amount.formatDoge(it.feeKoinu)} DOGE")
-                    if (it.changeKoinu > 0) Text("Change  ${Amount.formatDoge(it.changeKoinu)} DOGE")
-                    if (it.highFeeWarning) {
-                        Text(
-                            "High fee warning: this transaction pays ${Amount.formatDoge(it.feeKoinu)} DOGE in fees. Confirm only if you intend to pay this fee.",
-                            color = Danger,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
-                Button(
-                    onClick = { startReviewOrConfirm() },
-                    enabled = txid != null || !sendInFlight,
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.buttonColors(containerColor = Ink),
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .padding(padding)
+                .fillMaxSize()
+                .imePadding()
+                .navigationBarsPadding()
+                .verticalScroll(sendScrollState)
+                .dismissKeyboardOnTap()
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            error?.let {
+                Text(it, color = Danger, fontWeight = FontWeight.SemiBold)
+            }
+            if (state.network.isTestnet) TestnetBadge()
+            if (savedForNetwork.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(if (txid != null) "Done" else if (preview == null) "Review" else "Confirm send")
+                    savedForNetwork.forEach { saved ->
+                        Row(
+                            modifier = Modifier
+                                .background(Card, RoundedCornerShape(50))
+                                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                saved.label,
+                                color = Ink,
+                                modifier = Modifier.clickable {
+                                    recipient = saved.address
+                                    preview = null
+                                    error = null
+                                    saveAddress = false
+                                },
+                            )
+                            TextButton(onClick = { viewModel.removeSavedAddress(saved.address) }) {
+                                Text("×", color = Muted)
+                            }
+                        }
+                    }
                 }
             }
-        },
-    )
+            OutlinedTextField(
+                recipient,
+                {
+                    recipient = it
+                    preview = null
+                    error = null
+                },
+                label = { Text("Recipient") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Next,
+                ),
+                keyboardActions = KeyboardActions(
+                    onNext = { focusManager.moveFocus(FocusDirection.Down) },
+                ),
+            )
+            Row {
+                TextButton(onClick = {
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    val text = clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                    applyPayment(text)
+                }) { Text("Paste") }
+                TextButton(onClick = {
+                    val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                    if (granted) {
+                        scanError = null
+                        scanning = true
+                    } else {
+                        cameraPermission.launch(Manifest.permission.CAMERA)
+                    }
+                }) { Text("Scan") }
+            }
+            if (canOfferSave) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Save address", color = Ink)
+                    Switch(checked = saveAddress, onCheckedChange = { saveAddress = it })
+                }
+                if (saveAddress) {
+                    OutlinedTextField(
+                        saveLabel,
+                        { saveLabel = it.take(SavedAddressBook.MAX_LABEL_LENGTH) },
+                        label = { Text("Label") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Words,
+                            imeAction = ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                focusManager.clearFocus()
+                                keyboard?.hide()
+                            },
+                        ),
+                    )
+                    TextButton(onClick = {
+                        try {
+                            viewModel.saveAddress(parsedRecipient ?: recipient, saveLabel)
+                            saveAddress = false
+                            saveLabel = ""
+                            error = null
+                        } catch (e: Exception) {
+                            error = e.message ?: "Could not save the address."
+                        }
+                    }) { Text("Save") }
+                }
+            }
+            OutlinedTextField(
+                amount,
+                { amount = it; sendMax = false; preview = null },
+                label = { Text("Amount in DOGE") },
+                enabled = !sendMax,
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Decimal,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = { startReviewOrConfirm() },
+                ),
+            )
+            TextButton(onClick = {
+                dismissKeyboard()
+                sendMax = true
+                amount = ""
+                preview = null
+            }) { Text("Max") }
+            preview?.let {
+                val reviewSaved = SavedAddressBook.find(state.savedAddresses, it.recipient, state.network)
+                reviewSaved?.let { saved ->
+                    Text(saved.label, color = Muted, fontSize = 12.sp)
+                }
+                Text("Recipient", color = Muted, fontSize = 12.sp)
+                Text(it.recipient, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+                Text("Amount  ${Amount.formatDoge(it.amountKoinu)} DOGE")
+                Text("Network fee  ${Amount.formatDoge(it.feeKoinu)} DOGE")
+                if (it.changeKoinu > 0) Text("Change  ${Amount.formatDoge(it.changeKoinu)} DOGE")
+                if (it.highFeeWarning) {
+                    Text(
+                        "High fee warning: this transaction pays ${Amount.formatDoge(it.feeKoinu)} DOGE in fees. Confirm only if you intend to pay this fee.",
+                        color = Danger,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+            Button(
+                onClick = { startReviewOrConfirm() },
+                enabled = !sendInFlight,
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = Ink),
+            ) {
+                Text(if (preview == null) "Review" else "Confirm send")
+            }
+        }
+    }
 
     if (scanning) {
         Dialog(

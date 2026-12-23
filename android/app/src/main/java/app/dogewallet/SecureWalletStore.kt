@@ -87,6 +87,18 @@ class SecureWalletStore(context: Context) {
         }
     }
 
+    fun savedAddressesJson(): String? = settings.getString(KEY_SAVED_ADDRESSES, null)
+
+    fun setSavedAddressesJson(json: String) {
+        if (!settings.edit().putString(KEY_SAVED_ADDRESSES, json).commit()) {
+            error("Could not save the address.")
+        }
+    }
+
+    fun clearSavedAddresses() {
+        settings.edit().remove(KEY_SAVED_ADDRESSES).apply()
+    }
+
     private fun decrypt(encoded: String): String {
         val packed = Base64.decode(encoded, Base64.NO_WRAP)
         require(packed.size > IV_BYTES) { "Wallet ciphertext is invalid." }
@@ -128,6 +140,7 @@ class SecureWalletStore(context: Context) {
 
         private const val KEY_MNEMONIC = "mnemonic"
         private const val KEY_NETWORK = "network"
+        private const val KEY_SAVED_ADDRESSES = "savedAddresses"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "dogewallet.mnemonic.aes"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"

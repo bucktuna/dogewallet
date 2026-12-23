@@ -17,12 +17,16 @@ final class AppModel: ObservableObject {
     @Published var sendDraftEpoch: UInt64 = 0
     @Published var isPreparingSend = false
     @Published var isSending = false
+    @Published var sendConfirmation: SendConfirmation?
+    @Published var savedAddresses: [SavedAddress] = SavedAddressStore.load()
 
     private var account: WalletAccount?
     private var lockState = WalletLockState.empty
     private var refreshGeneration: UInt64 = 0
     private var refreshTask: Task<Void, Never>?
     private let recentlySpent = RecentlySpentOutpoints()
+    private let pendingOutgoing = PendingOutgoingSends()
+    private var lastRefreshAt: Date?
     private let defaults = UserDefaults.standard
 
     init() {
@@ -95,6 +99,8 @@ final class AppModel: ObservableObject {
         let mnemonic = account?.mnemonic
         invalidateRefresh()
         recentlySpent.clear()
+        pendingOutgoing.clear()
+        sendConfirmation = nil
         account?.wipe()
         account = nil
         network = newNetwork
@@ -124,6 +130,7 @@ final class AppModel: ObservableObject {
     func refresh() async {
         guard lockState.canUseWallet, let account else { return }
         refreshTask?.cancel()
+        lastRefreshAt = Date()
         let generation = refreshGeneration
         let networkAtStart = network
         let address = account.address
@@ -143,8 +150,13 @@ final class AppModel: ObservableObject {
                     resultNetwork: networkAtStart.rawValue,
                     currentNetwork: self.network.rawValue
                 ) else { return }
-                self.balanceKoinu = loadedBalance.totalKoinu
-                self.history = loadedHistory
+                let merged = self.pendingOutgoing.merge(
+                    apiBalanceKoinu: loadedBalance.totalKoinu,
+                    apiHistory: loadedHistory,
+                    displayedBalanceKoinu: self.balanceKoinu
+                )
+                self.balanceKoinu = merged.balanceKoinu
+                self.history = merged.history
                 self.errorMessage = nil
             } catch is CancellationError {
                 return
@@ -213,6 +225,7 @@ final class AppModel: ObservableObject {
         let localTxid = try BroadcastTxid.verifiedLocalTxid(serverTxid: serverTxid, localTxid: signed.txid)
         recentlySpent.record(preview.plan.selected)
         applyOptimisticSend(preview, txid: localTxid)
+        invalidateRefresh()
         Task { [weak self] in
             try? await Task.sleep(nanoseconds: HTTPRateLimit.postSendRefreshDelayNanoseconds)
             await self?.refresh()
@@ -220,18 +233,42 @@ final class AppModel: ObservableObject {
         return SignedTransaction(rawHex: signed.rawHex, txid: localTxid, feeKoinu: signed.feeKoinu, sizeBytes: signed.sizeBytes)
     }
 
+    func refreshOnForegroundResume() async {
+        guard ForegroundRefresh.shouldRefreshOnResume(lastRefreshAt: lastRefreshAt) else { return }
+        await refresh()
+    }
+
+    func clearSendConfirmation() {
+        sendConfirmation = nil
+    }
+
+    func saveAddress(_ address: String, label: String) throws {
+        let next = try SavedAddressBook.upsert(savedAddresses, address: address, label: label, network: network)
+        try SavedAddressStore.save(next)
+        savedAddresses = next
+    }
+
+    func removeSavedAddress(_ address: String) {
+        let next = SavedAddressBook.remove(savedAddresses, address: address, network: network)
+        try? SavedAddressStore.save(next)
+        savedAddresses = next
+    }
+
     private func applyOptimisticSend(_ preview: SendPreview, txid: String) {
         let spent = (try? Amount.add(preview.amountKoinu, preview.feeKoinu)) ?? preview.amountKoinu
+        let timestamp = Int64(Date().timeIntervalSince1970)
+        pendingOutgoing.record(txid: txid, spentKoinu: spent, timestampEpochSeconds: timestamp)
         let pending = HistoryItem(
             txid: txid,
             amountKoinu: -spent,
             confirmations: 0,
-            timestampEpochSeconds: Int64(Date().timeIntervalSince1970),
+            timestampEpochSeconds: timestamp,
             incoming: false
         )
         history = [pending] + history.filter { $0.txid.lowercased() != txid.lowercased() }
         balanceKoinu = max(0, balanceKoinu - spent)
         errorMessage = nil
+        sendConfirmation = SendConfirmation(amountKoinu: preview.amountKoinu, txid: txid)
     }
 
     func revealMnemonic() async throws -> String {
@@ -244,9 +281,13 @@ final class AppModel: ObservableObject {
         try await requireFreshAuth(reason: "Confirm wiping this Dogewallet")
         invalidateRefresh()
         recentlySpent.clear()
+        pendingOutgoing.clear()
+        sendConfirmation = nil
         account?.wipe()
         account = nil
         KeychainStore.deleteMnemonic()
+        SavedAddressStore.clear()
+        savedAddresses = []
         apply(WalletLockMachine.wiped())
         clearUnlockedSession()
         pendingMnemonic = nil
@@ -288,10 +329,13 @@ final class AppModel: ObservableObject {
         history = []
         errorMessage = nil
         isRefreshing = false
+        sendConfirmation = nil
     }
 
     private func clearUnlockedSession() {
         recentlySpent.clear()
+        pendingOutgoing.clear()
+        lastRefreshAt = nil
         account?.wipe()
         account = nil
         clearWalletSurface()
@@ -300,4 +344,9 @@ final class AppModel: ObservableObject {
     private func apiKey(for network: DogecoinNetwork) -> String {
         "apiBaseURL.\(network.rawValue)"
     }
+}
+
+struct SendConfirmation: Equatable {
+    var amountKoinu: Int64
+    var txid: String
 }
